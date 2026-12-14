@@ -132,8 +132,17 @@ public class Assets {
     // 软删除立即从详情、列表和统计中隐藏。
     public Mono<Void> delete(RequestIdentity identity, UUID assetId) {
         return assets
-                .softDeleteOwned(assetId, identity, now())
-                .flatMap(deleted -> deleted ? Mono.empty() : Mono.error(notFound()));
+                .findOwned(assetId, identity)
+                .switchIfEmpty(Mono.error(notFound()))
+                .flatMap(asset -> assets
+                        .isReferenced(asset.id())
+                        .flatMap(referenced -> referenced
+                                ? Mono.error(new ApiException(
+                                        HttpStatus.CONFLICT,
+                                        "asset-in-use",
+                                        "资产已被作品、模板或活动引用，无法删除。"))
+                                : assets.softDeleteOwned(asset.id(), identity, now())
+                                        .flatMap(deleted -> deleted ? Mono.empty() : Mono.error(notFound()))));
     }
 
     public Mono<AssetReuseDraft> reuse(RequestIdentity identity, UUID assetId) {
@@ -237,6 +246,13 @@ public class Assets {
     public Mono<Asset> require(RequestIdentity identity, UUID assetId) {
         return assets
                 .findOwned(assetId, identity)
+                .switchIfEmpty(Mono.error(notFound()));
+    }
+
+    // 管理端封面选择只校验资产存在，权限由调用端的管理接口负责。
+    public Mono<Asset> requireAny(UUID assetId) {
+        return assets
+                .findById(assetId)
                 .switchIfEmpty(Mono.error(notFound()));
     }
 

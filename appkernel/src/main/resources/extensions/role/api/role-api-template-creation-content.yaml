@@ -22,11 +22,19 @@ rules:
     resources:
       - "assets/register"
       - "assets/-"
-      - "storagefiles/upload"
       - "storagefiles/download-url"
       - "storagefiles/download-urls"
     verbs:
       - "create"
+  - apiGroups:
+      - "api.pudans.tolim.cn"
+    resources:
+      - "storagefiles/upload"
+    verbs:
+      - "get"
+      - "create"
+      - "update"
+      - "delete"
   - apiGroups:
       - "api.pudans.tolim.cn"
     resources:
