@@ -321,7 +321,7 @@ metadata:
     rbac.authorization.pudans.tolim.cn/ui-parent: "创作"
     rbac.authorization.pudans.tolim.cn/ui-parent-icon: "lucide:video"
     rbac.authorization.pudans.tolim.cn/ui-order: "300"
-    rbac.authorization.pudans.tolim.cn/ui-permissions: '["creation-tasks:view"]'
+    rbac.authorization.pudans.tolim.cn/ui-permissions: '["creation-tasks:view","creation-failed-tasks:view"]'
     rbac.authorization.pudans.tolim.cn/dependencies: '[ "role-template-view-all-generation-tasks" ]'
 rules: []
 ---
