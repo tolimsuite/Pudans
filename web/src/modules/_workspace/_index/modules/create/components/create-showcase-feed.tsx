@@ -2,20 +2,26 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
-import { type GenerationTaskSummary, GenerationTaskSummaryStatusEnum } from "@pudans-dev/api-client";
+import { useRouter } from "next/navigation";
+
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 
 import { confirmGlobalDialog } from "@/components/ui";
 import { localShareWarning, shareCountWarning, shareLink, shareSuccessMessage } from "@/composables/share";
 import { useCopyToClipboard } from "@/hooks/ui/use-copy-to-clipboard";
 import { useMessagePrompt } from "@/hooks/ui/use-message-prompt";
-import { useIntersectionObserver } from "@/hooks/utils/use-intersection-observer";
 import { consoleErrorMessage } from "@/modules/_workspace/_console/composables/_errors";
 import { useConsoleSession } from "@/modules/_workspace/_console/composables/_session";
-import { generationTaskProgress } from "@/modules/_workspace/_console/modules/dans/creation-tasks/composables/_task-status";
-import type {
-    ComposerMediaMode,
-    ComposerModelOption,
+import {
+    canRetryGenerationTask,
+    generationTaskErrorMessage,
+    generationTaskProgress,
+    resolveTaskFailurePresentation,
+} from "@/modules/_workspace/_console/modules/dans/creation-tasks/composables/_task-status";
+import {
+    type ComposerMediaMode,
+    type ComposerModelOption,
+    findComposerModelOption,
 } from "@/modules/_workspace/_index/components/floating-chat-composer/composer-types";
 import {
     type WorkRecord,
@@ -35,13 +41,14 @@ import {
     type ExploreCardStatus,
 } from "@/modules/_workspace/_index/modules/explore/components/explore-card";
 import { ExploreDetailModal } from "@/modules/_workspace/_index/modules/explore/components/explore-detail-modal";
+import { WorkRemixAvailabilityProvider } from "@/modules/_workspace/_index/modules/explore/components/work-detail-action-bar";
 import { WorkRenameDialog } from "@/modules/_workspace/_index/modules/explore/components/work-rename-dialog";
 import {
     EXPLORE_FEED_QUERY_KEY,
     type ExploreItem,
     exploreItemTitle,
 } from "@/modules/_workspace/_index/modules/explore/composables/_explore";
-import { useWorkRemix } from "@/modules/_workspace/_index/modules/explore/composables/_remix";
+import { canRemixItem, useWorkRemix } from "@/modules/_workspace/_index/modules/explore/composables/_remix";
 import {
     INDEX_PAGE_KEYS,
     indexExploreWorkHref,
@@ -62,6 +69,7 @@ import { TemplatePublishDialog, type TemplatePublishSource } from "./template-pu
 
 type WorkTask = {
     createdAt?: string;
+    errorCode?: string;
     errorMessage?: string;
     finishedAt?: string;
     id?: string;
@@ -74,6 +82,7 @@ type WorkTask = {
 };
 
 type WorkCard = {
+    errorCode?: string;
     errorMessage?: string;
     item: ExploreItem;
     key: string;
@@ -103,10 +112,6 @@ const GENERIC_MEDIA_NAME =
 const DISMISSED_TASKS_KEY = "pudans.index.create.dismissed-failed-tasks";
 
 const EMPTY_DISMISSED_TASKS: readonly string[] = [];
-
-const INITIAL_VISIBLE_CARDS = 24;
-
-const VISIBLE_CARD_BATCH = 24;
 
 const dismissedTaskListeners = new Set<() => void>();
 
@@ -231,13 +236,7 @@ function taskModelLabel(task: WorkTask, modelsByMediaMode: ComposerModelsByMedia
         return undefined;
     }
 
-    const option = (modelsByMediaMode[mediaKind(task)] ?? []).find(
-        (candidate) =>
-            candidate.id === modelId ||
-            candidate.requestId === modelId ||
-            candidate.id.toLowerCase() === modelId.toLowerCase() ||
-            candidate.requestId?.toLowerCase() === modelId.toLowerCase(),
-    );
+    const option = findComposerModelOption(modelsByMediaMode[mediaKind(task)] ?? [], modelId);
 
     return option?.label ?? "未知模型";
 }
@@ -255,6 +254,25 @@ type TaskResultCardProps = {
     priority: boolean;
 };
 
+const ASPECT_RATIO_PATTERN = /^(\d+(?:\.\d+)?)\s*[:/]\s*(\d+(?:\.\d+)?)$/;
+
+function taskResultCoverAspectRatio(item: ExploreItem): string | undefined {
+    const match = item.aspectRatio?.trim().match(ASPECT_RATIO_PATTERN);
+
+    if (match) {
+        const width = Number(match[1]);
+        const height = Number(match[2]);
+
+        if (width > 0 && height > 0) {
+            return `${width} / ${height}`;
+        }
+    }
+
+    return item.width && item.height && item.width > 0 && item.height > 0
+        ? `${item.width} / ${item.height}`
+        : undefined;
+}
+
 // 每个结果卡片单独读取签名地址，避免在列表循环中调用 Hook。
 function TaskResultCard({ asset, item, onOpen, priority }: TaskResultCardProps) {
     const urlQuery = useWorkspaceAssetUrl(asset.storageFileId);
@@ -265,7 +283,15 @@ function TaskResultCard({ asset, item, onOpen, priority }: TaskResultCardProps) 
         thumbnailUrl: item.kind === "image" ? playbackUrl : undefined,
     };
 
-    return <ExploreCard item={resolvedItem} onOpen={onOpen} priority={priority} status="completed" />;
+    return (
+        <ExploreCard
+            coverAspectRatio={taskResultCoverAspectRatio(resolvedItem)}
+            item={resolvedItem}
+            onOpen={onOpen}
+            priority={priority}
+            status="completed"
+        />
+    );
 }
 
 type TemplateAsset = {
@@ -354,6 +380,7 @@ export function CreateShowcaseFeed({
     const prompt = useMessagePrompt();
     const sessionQuery = useConsoleSession();
     const queryClient = useQueryClient();
+    const router = useRouter();
     const remix = useWorkRemix();
     // 发布后的作品可能只以结果资产出现在卡片上，按主资产反查才能拿到作品标识。
     const workIdByAssetId = useMemo(
@@ -408,13 +435,8 @@ export function CreateShowcaseFeed({
     const retry = useMutation({
         mutationFn: retryGenerationTask,
         onError: (error) => prompt.error(consoleErrorMessage(error)),
-        onSuccess: (_task, taskId) => {
+        onSuccess: () => {
             prompt.success("已提交重新生成。");
-            queryClient.setQueriesData<GenerationTaskSummary[]>({ queryKey: CREATION_TASKS_QUERY_KEY }, (cached) =>
-                cached?.map((task) =>
-                    task.id === taskId ? { ...task, status: GenerationTaskSummaryStatusEnum.RetryQueued } : task,
-                ),
-            );
             void queryClient.invalidateQueries({ queryKey: CREATION_TASKS_QUERY_KEY });
         },
     });
@@ -647,7 +669,9 @@ export function CreateShowcaseFeed({
                 const status = cardStatus(rawStatus);
 
                 return {
-                    errorMessage: status === "failed" ? task.errorMessage : undefined,
+                    errorCode: task.errorCode,
+                    errorMessage:
+                        status === "failed" ? generationTaskErrorMessage(task.errorCode, task.errorMessage) : undefined,
                     item: {
                         assetId: `generation-${task.id}`,
                         authorAvatar: currentAuthorAvatar,
@@ -688,26 +712,6 @@ export function CreateShowcaseFeed({
             ? [pinnedTaskCard, ...ordered.filter((card) => card.key !== pinnedTaskCard.key)]
             : ordered;
     }, [completedCards, completedTaskCards, taskCards, tasks]);
-    const [visibleCardCount, setVisibleCardCount] = useState(INITIAL_VISIBLE_CARDS);
-    const lastLoadedCount = useRef(0);
-    const { ref: loadMoreRef, isIntersecting: loadMoreVisible } = useIntersectionObserver<HTMLDivElement>({
-        rootMargin: "600px",
-    });
-
-    useEffect(() => {
-        if (!loadMoreVisible || visibleCardCount >= cards.length || lastLoadedCount.current === visibleCardCount) {
-            return;
-        }
-
-        const nextCount = Math.min(visibleCardCount + VISIBLE_CARD_BATCH, cards.length);
-        lastLoadedCount.current = nextCount;
-        setVisibleCardCount(nextCount);
-    }, [cards.length, loadMoreVisible, visibleCardCount]);
-
-    const visibleCards = useMemo(
-        () => cards.slice(0, Math.max(INITIAL_VISIBLE_CARDS, visibleCardCount)),
-        [cards, visibleCardCount],
-    );
     const selectedTemplateAsset = selectedDetail ? templateAssetOf(selectedDetail.card, workTemplateAssets) : null;
     const openTemplatePublish = () => {
         if (!selectedDetail || !selectedTemplateAsset) {
@@ -726,12 +730,16 @@ export function CreateShowcaseFeed({
         const title = item.title?.trim() || (card.resultAsset ? preferredAssetTitle(card.resultAsset.name) : undefined);
         const thumbnailUrl =
             item.thumbnailUrl?.trim() || (mediaType === "image" ? item.playbackUrl?.trim() : undefined);
+        const previewVideoUrl = mediaType === "video" ? item.playbackUrl?.trim() : undefined;
+        const resultStorageFileId = card.resultAsset?.storageFileId?.trim();
 
         setSelectedDetail(null);
         setTemplateSource({
             ...(mediaType ? { mediaType } : {}),
             ...(model ? { model } : {}),
+            ...(previewVideoUrl ? { previewVideoUrl } : {}),
             ...(prompt ? { prompt } : {}),
+            ...(resultStorageFileId ? { resultStorageFileId } : {}),
             ...(thumbnailUrl ? { thumbnailUrl } : {}),
             ...(title ? { title } : {}),
             generationTaskId: selectedTemplateAsset.taskId,
@@ -894,16 +902,32 @@ export function CreateShowcaseFeed({
                     data-count={cards.length}
                     data-testid="creation-work-grid"
                 >
-                    {visibleCards.map((card, index) =>
-                        card.resultAsset ? (
-                            <TaskResultCard
-                                asset={card.resultAsset}
-                                item={card.item}
-                                key={card.key}
-                                onOpen={(item, trigger) => openDetail(card, item, trigger)}
-                                priority={index < 4}
-                            />
-                        ) : (
+                    {cards.map((card, index) => {
+                        if (card.resultAsset) {
+                            return (
+                                <TaskResultCard
+                                    asset={card.resultAsset}
+                                    item={card.item}
+                                    key={card.key}
+                                    onOpen={(item, trigger) => openDetail(card, item, trigger)}
+                                    priority={index < 4}
+                                />
+                            );
+                        }
+
+                        const failure =
+                            card.status === "failed"
+                                ? resolveTaskFailurePresentation({
+                                      errorCode: card.errorCode,
+                                      errorMessage: card.errorMessage,
+                                      status: "failed",
+                                  })
+                                : null;
+                        const retryable =
+                            card.status === "failed" && canRetryGenerationTask(card.errorCode, card.errorMessage);
+                        const recreatable = card.status === "cancelled" || (card.status === "failed" && !retryable);
+
+                        return (
                             <ExploreCard
                                 errorMessage={card.errorMessage}
                                 item={card.item}
@@ -914,22 +938,23 @@ export function CreateShowcaseFeed({
                                         ? () => dismissTask(card.taskId as string)
                                         : undefined
                                 }
-                                onRetry={
-                                    card.taskId && (card.status === "failed" || card.status === "cancelled")
-                                        ? () => retryMutate(card.taskId as string)
+                                onRecreate={
+                                    card.taskId && recreatable
+                                        ? () => router.push(indexPageHref(INDEX_PAGE_KEYS.create))
                                         : undefined
+                                }
+                                onRetry={
+                                    card.taskId && retryable ? () => retryMutate(card.taskId as string) : undefined
                                 }
                                 priority={index < 4}
                                 progress={card.progress}
+                                recreateLabel={failure?.retryLabel || "重新创建"}
                                 retrying={Boolean(card.taskId && retryPending && retryVariables === card.taskId)}
                                 status={card.status}
                             />
-                        ),
-                    )}
+                        );
+                    })}
                 </div>
-                {visibleCards.length < cards.length ? (
-                    <div aria-hidden className="h-px w-full" ref={loadMoreRef} />
-                ) : null}
             </section>
             {renaming ? (
                 <WorkRenameDialog
@@ -960,65 +985,67 @@ export function CreateShowcaseFeed({
                 />
             ) : null}
             {selectedDetail ? (
-                <ExploreDetailModal
-                    context="create"
-                    isOwner={Boolean(
-                        selectedDetail.item.ownerId && selectedDetail.item.ownerId === sessionQuery.data?.username,
-                    )}
-                    item={selectedDetail.item}
-                    onClose={closeDetail}
-                    onDelete={
-                        ownedWorkId(selectedDetail.card)
-                            ? () => requestDelete(ownedWorkId(selectedDetail.card) as string)
-                            : selectedDetail.card.resultAsset
-                              ? () => requestDeleteAsset(selectedDetail.card.resultAsset?.id as string)
-                              : undefined
-                    }
-                    onRemix={() => remix(selectedDetail.item)}
-                    onRename={
-                        ownedWorkId(selectedDetail.card) || selectedDetail.card.resultAsset
-                            ? () =>
-                                  setRenaming({
-                                      assetId: ownedWorkId(selectedDetail.card)
-                                          ? undefined
-                                          : selectedDetail.card.resultAsset?.id,
-                                      title: exploreItemTitle(selectedDetail.item),
-                                      workId: ownedWorkId(selectedDetail.card),
-                                  })
-                            : undefined
-                    }
-                    onPublish={
-                        selectedDetail.card.taskId && selectedDetail.card.resultAsset
-                            ? () => requestPublish(selectedDetail.card)
-                            : undefined
-                    }
-                    onPublishTemplate={selectedTemplateAsset ? openTemplatePublish : undefined}
-                    onShare={
-                        selectedDetail.card.status === "completed"
-                            ? () => void shareCard(selectedDetail.card)
-                            : undefined
-                    }
-                    onUnpublish={
-                        publishedWorkId(selectedDetail.card)
-                            ? () =>
-                                  requestUnpublish(
-                                      publishedWorkId(selectedDetail.card) as string,
-                                      selectedDetail.item.assetId,
-                                  )
-                            : undefined
-                    }
-                    published={Boolean(publishedWorkId(selectedDetail.card))}
-                    publishing={
-                        publishMutation.isPending &&
-                        Boolean(selectedDetail.card.resultAsset) &&
-                        publishMutation.variables?.resultAssetId === selectedDetail.card.resultAsset?.id
-                    }
-                    unpublishing={Boolean(
-                        selectedDetail.item.workId &&
-                        unpublishMutation.isPending &&
-                        unpublishMutation.variables?.workId === selectedDetail.item.workId,
-                    )}
-                />
+                <WorkRemixAvailabilityProvider available={canRemixItem(selectedDetail.item)}>
+                    <ExploreDetailModal
+                        context="create"
+                        isOwner={Boolean(
+                            selectedDetail.item.ownerId && selectedDetail.item.ownerId === sessionQuery.data?.username,
+                        )}
+                        item={selectedDetail.item}
+                        onClose={closeDetail}
+                        onDelete={
+                            ownedWorkId(selectedDetail.card)
+                                ? () => requestDelete(ownedWorkId(selectedDetail.card) as string)
+                                : selectedDetail.card.resultAsset
+                                  ? () => requestDeleteAsset(selectedDetail.card.resultAsset?.id as string)
+                                  : undefined
+                        }
+                        onRemix={() => remix(selectedDetail.item)}
+                        onRename={
+                            ownedWorkId(selectedDetail.card) || selectedDetail.card.resultAsset
+                                ? () =>
+                                      setRenaming({
+                                          assetId: ownedWorkId(selectedDetail.card)
+                                              ? undefined
+                                              : selectedDetail.card.resultAsset?.id,
+                                          title: exploreItemTitle(selectedDetail.item),
+                                          workId: ownedWorkId(selectedDetail.card),
+                                      })
+                                : undefined
+                        }
+                        onPublish={
+                            selectedDetail.card.taskId && selectedDetail.card.resultAsset
+                                ? () => requestPublish(selectedDetail.card)
+                                : undefined
+                        }
+                        onPublishTemplate={selectedTemplateAsset ? openTemplatePublish : undefined}
+                        onShare={
+                            selectedDetail.card.status === "completed"
+                                ? () => void shareCard(selectedDetail.card)
+                                : undefined
+                        }
+                        onUnpublish={
+                            publishedWorkId(selectedDetail.card)
+                                ? () =>
+                                      requestUnpublish(
+                                          publishedWorkId(selectedDetail.card) as string,
+                                          selectedDetail.item.assetId,
+                                      )
+                                : undefined
+                        }
+                        published={Boolean(publishedWorkId(selectedDetail.card))}
+                        publishing={
+                            publishMutation.isPending &&
+                            Boolean(selectedDetail.card.resultAsset) &&
+                            publishMutation.variables?.resultAssetId === selectedDetail.card.resultAsset?.id
+                        }
+                        unpublishing={Boolean(
+                            selectedDetail.item.workId &&
+                            unpublishMutation.isPending &&
+                            unpublishMutation.variables?.workId === selectedDetail.item.workId,
+                        )}
+                    />
+                </WorkRemixAvailabilityProvider>
             ) : null}
         </>
     );

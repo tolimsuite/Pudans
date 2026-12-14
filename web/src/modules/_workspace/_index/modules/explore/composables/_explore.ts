@@ -113,9 +113,10 @@ export function exploreItemCoverUrl(item: ExploreItem): string | undefined {
         return undefined;
     }
 
-    const workId = item.workId?.trim();
-    if (item.kind === "image" && workId) {
-        return `${EXPLORE_API_ROOT}/works/${encodeURIComponent(workId)}/thumbnail?w=${EXPLORE_THUMBNAIL_WIDTH}`;
+    const thumbnailUrl = exploreWorkThumbnailUrl(item.workId);
+
+    if (item.kind === "image" && thumbnailUrl) {
+        return thumbnailUrl;
     }
 
     const cover = item.thumbnailUrl?.trim();
@@ -125,6 +126,14 @@ export function exploreItemCoverUrl(item: ExploreItem): string | undefined {
     }
 
     return item.kind === "image" ? item.playbackUrl?.trim() || undefined : undefined;
+}
+
+export function exploreWorkThumbnailUrl(workId: string | null | undefined): string | undefined {
+    const id = workId?.trim();
+
+    return id
+        ? `${EXPLORE_API_ROOT}/works/${encodeURIComponent(id)}/thumbnail?w=${EXPLORE_THUMBNAIL_WIDTH}`
+        : undefined;
 }
 
 export function formatExploreMediaDuration(durationMs?: number | null): string | null {

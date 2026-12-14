@@ -5,6 +5,7 @@ import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
 
+import type { GenerationTaskSummary } from "@pudans-dev/api-client";
 import { useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { ArrowRightIcon, BrowseGalleryIcon, CalendarIcon, EditIcon, FileIcon } from "tdesign-icons-react";
 import { Button, Loading, Tag } from "tdesign-react";
@@ -20,6 +21,7 @@ import { listMyPublishedWorks } from "@/modules/_workspace/_index/composables/_w
 import { listWorkspaceAssets } from "@/modules/_workspace/_index/composables/_workspace-assets";
 import { ExploreKindIcon } from "@/modules/_workspace/_index/modules/explore/components/explore-kind-icon";
 import { type ExploreItem, listExploreFeed } from "@/modules/_workspace/_index/modules/explore/composables/_explore";
+import { indexActivityHref } from "@/routes/(_workspace)/(_index)/paths";
 import { reconcileGenerationTasks } from "@/stores/_workspace/task-store";
 
 import {
@@ -30,6 +32,7 @@ import {
     composerDurationBounds,
     composerRatioOptions,
     composerResolutionOptions,
+    findComposerModelOption,
 } from "../../../components/floating-chat-composer/composer-types";
 import {
     CREATE_MY_PUBLISHED_WORKS_QUERY_KEY,
@@ -108,7 +111,7 @@ function DiscoverFeed({
         getNextPageParam: (lastPage) => lastPage.nextCursor ?? null,
         queryKey: CREATE_MY_PUBLISHED_WORKS_QUERY_KEY,
     });
-    const tasksQuery = useCreationTasks(24);
+    const { query: tasksQuery, tasks: allTasks } = useCreationTasks(24);
     const resultAssetsQuery = useInfiniteQuery({
         queryFn: ({ pageParam }) => listWorkspaceAssets({ cursor: pageParam, limit: CREATE_PAGE_SIZE }),
         initialPageParam: null as string | null,
@@ -138,17 +141,22 @@ function DiscoverFeed({
         () => new Set(myPublishedWorks.flatMap((work) => (work.id ? [work.id] : []))),
         [myPublishedWorks],
     );
-    const tasks = (tasksQuery.data ?? []).filter(
-        (task) => mediaType === "ALL" || task.mediaType?.toLowerCase() === normalizedMediaType,
+    const tasks = allTasks.filter(
+        (task: GenerationTaskSummary) => mediaType === "ALL" || task.mediaType?.toLowerCase() === normalizedMediaType,
     );
     const error = worksQuery.error ?? tasksQuery.error ?? myPublishedWorksQuery.error ?? resultAssetsQuery.error;
     const loading = worksQuery.isPending || (tasksQuery.isPending && works.length === 0);
     const hasContent = works.length > 0 || tasks.length > 0;
-    const hasMore = worksQuery.hasNextPage || myPublishedWorksQuery.hasNextPage || resultAssetsQuery.hasNextPage;
+    const hasMore =
+        worksQuery.hasNextPage ||
+        myPublishedWorksQuery.hasNextPage ||
+        resultAssetsQuery.hasNextPage ||
+        tasksQuery.hasNextPage;
     const loadingMore =
         worksQuery.isFetchingNextPage ||
         myPublishedWorksQuery.isFetchingNextPage ||
-        resultAssetsQuery.isFetchingNextPage;
+        resultAssetsQuery.isFetchingNextPage ||
+        tasksQuery.isFetchingNextPage;
     const loadMore = useEventCallback(() => {
         const requests: Promise<unknown>[] = [];
 
@@ -161,16 +169,17 @@ function DiscoverFeed({
         if (resultAssetsQuery.hasNextPage) {
             requests.push(resultAssetsQuery.fetchNextPage());
         }
+        if (tasksQuery.hasNextPage) {
+            requests.push(tasksQuery.fetchNextPage());
+        }
         void Promise.allSettled(requests);
     });
     const { ref: loadMoreRef, isIntersecting: loadMoreVisible } = useIntersectionObserver<HTMLDivElement>({
         rootMargin: "320px",
     });
     useEffect(() => {
-        if (tasksQuery.data) {
-            reconcileGenerationTasks(tasksQuery.data, queryClient);
-        }
-    }, [queryClient, tasksQuery.data]);
+        reconcileGenerationTasks(allTasks, queryClient);
+    }, [allTasks, queryClient]);
     useEffect(() => {
         if (loadMoreVisible && hasMore && !loadingMore) {
             loadMore();
@@ -264,11 +273,18 @@ const TEMPLATE_STATUS_LABELS: Record<string, string> = {
 
 type TemplateStatusTheme = "danger" | "default" | "primary" | "success" | "warning";
 
-function templateStatusLabel(status?: string): string {
+function templateStatusLabel(status?: string, visibility?: string): string {
+    if (status === "published" && visibility === "private") {
+        return "已保存";
+    }
+
     return status ? (TEMPLATE_STATUS_LABELS[status] ?? status) : "未知";
 }
 
-function templateStatusTheme(status?: string): TemplateStatusTheme {
+function templateStatusTheme(status?: string, visibility?: string): TemplateStatusTheme {
+    if (status === "published" && visibility === "private") {
+        return "default";
+    }
     if (status === "rejected") {
         return "danger";
     }
@@ -322,7 +338,7 @@ function templateModelLabel(template: Template, modelsByMediaMode: TemplateModel
 
     const options = [...(modelsByMediaMode.image ?? []), ...(modelsByMediaMode.video ?? [])];
 
-    return options.find((option) => option.id === modelId)?.label ?? "该模型暂不可用";
+    return findComposerModelOption(options, modelId)?.label ?? "该模型暂不可用";
 }
 
 function templateParameters(template: Template): TemplateParameter[] {
@@ -367,7 +383,7 @@ function templateComposerSettings(
 ): ComposerTemplatePreset["settings"] {
     const settings = template.settings ?? {};
     const modelId = templateModelId(template);
-    const model = (modelsByMediaMode[mediaMode] ?? []).find((option) => option.id === modelId) ?? modelId;
+    const model = findComposerModelOption(modelsByMediaMode[mediaMode] ?? [], modelId) ?? modelId;
     const result: NonNullable<ComposerTemplatePreset["settings"]> = {};
     const ratio = templateString(settings.ratio);
 
@@ -399,8 +415,10 @@ function templateComposerSettings(
     return result;
 }
 
-function canUseTemplate(template: Template): boolean {
-    return templateMediaMode(template) !== null && templatePrompt(template).length > 0;
+function canUseTemplate(template: Template, modelsByMediaMode: TemplateModels): boolean {
+    const mediaMode = templateMediaMode(template);
+
+    return Boolean(mediaMode && templatePrompt(template) && (modelsByMediaMode[mediaMode]?.length ?? 0) > 0);
 }
 
 function templatePresetOf(template: Template, modelsByMediaMode: TemplateModels): ComposerTemplatePreset | null {
@@ -567,7 +585,7 @@ function TemplateFeed({
     const triggerRef = useRef<HTMLButtonElement | null>(null);
     const restoreFocusRef = useRef(true);
     const [selectedTemplate, setSelectedTemplate] = useState<Template | null>(null);
-    const selectedTemplateCanUse = selectedTemplate ? canUseTemplate(selectedTemplate) : false;
+    const selectedTemplateCanUse = selectedTemplate ? canUseTemplate(selectedTemplate, modelsByMediaMode) : false;
 
     function openTemplate(template: Template, trigger: HTMLButtonElement) {
         triggerRef.current = trigger;
@@ -763,10 +781,16 @@ function TemplateMineFeed({ modelsByMediaMode }: { modelsByMediaMode: TemplateMo
                 <>
                     <div className={`${styles.templateGrid} ${styles.contentMasonry}`}>
                         {templates.map((template) => {
-                            const reviewNote = templateReviewNote(template);
-                            const editable = template.status === "draft" || template.status === "rejected";
+                            const privatePublished =
+                                template.status === "published" && template.visibility === "private";
+                            const reviewNote =
+                                template.status === "rejected" ? templateReviewNote(template) : undefined;
+                            const editable =
+                                template.status === "draft" || template.status === "rejected" || privatePublished;
                             const submittable = editable;
-                            const archivable = template.status !== "published" && template.status !== "archived";
+                            const archivable =
+                                template.status !== "archived" &&
+                                !(template.status === "published" && !privatePublished);
                             const submitPending = submitMutation.isPending && submitMutation.variables === template.id;
                             const archivePending =
                                 archiveMutation.isPending && archiveMutation.variables === template.id;
@@ -775,8 +799,12 @@ function TemplateMineFeed({ modelsByMediaMode }: { modelsByMediaMode: TemplateMo
                             return (
                                 <TemplateTile
                                     badge={
-                                        <Tag size="small" theme={templateStatusTheme(template.status)} variant="light">
-                                            {templateStatusLabel(template.status)}
+                                        <Tag
+                                            size="small"
+                                            theme={templateStatusTheme(template.status, template.visibility)}
+                                            variant="light"
+                                        >
+                                            {templateStatusLabel(template.status, template.visibility)}
                                         </Tag>
                                     }
                                     footer={
@@ -835,6 +863,7 @@ function TemplateMineFeed({ modelsByMediaMode }: { modelsByMediaMode: TemplateMo
                                     key={template.id}
                                     modelsByMediaMode={modelsByMediaMode}
                                     onOpen={openTemplate}
+                                    showAction={false}
                                     template={template}
                                 />
                             );
@@ -855,7 +884,7 @@ function TemplateMineFeed({ modelsByMediaMode }: { modelsByMediaMode: TemplateMo
                 </>
             )}
             <TemplatePreviewDialog
-                canUse={selectedTemplate ? canUseTemplate(selectedTemplate) : false}
+                canUse={selectedTemplate ? canUseTemplate(selectedTemplate, modelsByMediaMode) : false}
                 footer={
                     <div className={styles.templateDialogFooter}>
                         <Button onClick={closeTemplate} size="large" variant="outline">
@@ -889,6 +918,7 @@ function TemplateTile({
     isAdmin,
     modelsByMediaMode,
     onOpen,
+    showAction = true,
     template,
 }: {
     badge?: ReactNode;
@@ -896,6 +926,7 @@ function TemplateTile({
     isAdmin: boolean;
     modelsByMediaMode: TemplateModels;
     onOpen: (template: Template, trigger: HTMLButtonElement) => void;
+    showAction?: boolean;
     template: Template;
 }) {
     const router = useRouter();
@@ -911,7 +942,7 @@ function TemplateTile({
                 onClick={(event) => onOpen(template, event.currentTarget)}
                 type="button"
             />
-            <TemplateCover action template={template} title={title} />
+            <TemplateCover action={showAction} template={template} title={title} />
             {isAdmin ? (
                 <Button
                     aria-label={`在 DANS 管控中编辑模板 ${title}`}
@@ -967,6 +998,8 @@ function TemplatePreview({
     const title = template.title ?? template.name ?? "未命名模板";
     const prompt = templatePrompt(template);
     const parameters = templateParameters(template);
+    const mediaMode = templateMediaMode(template);
+    const hasAvailableModel = Boolean(mediaMode && (modelsByMediaMode[mediaMode]?.length ?? 0) > 0);
 
     return (
         <div className={styles.templatePreview}>
@@ -1008,7 +1041,11 @@ function TemplatePreview({
             </div>
             {showUseNotice && !canUse ? (
                 <div className={styles.templatePreviewNotice}>
-                    {prompt ? "该模板类型暂不支持一键使用。" : "该模板暂未提供预设 Prompt，无法一键带入。"}
+                    {prompt
+                        ? hasAvailableModel
+                            ? "该模板类型暂不支持一键使用。"
+                            : "当前生成类型没有可用模型，无法一键使用。"
+                        : "该模板暂未提供预设 Prompt，无法一键带入。"}
                 </div>
             ) : null}
         </div>
@@ -1125,6 +1162,7 @@ function ActivityTile({
                                 <CalendarIcon size={34} />
                             </span>
                         }
+                        previewUrl={activity.coverUrl}
                         sizes="(max-width: 767px) 100vw, (max-width: 1279px) 50vw, 33vw"
                     />
                     <span aria-hidden className={styles.activityPosterShade} />
@@ -1181,9 +1219,14 @@ function ActivityDialog({ activity, onClose }: { activity: Activity | null; onCl
         <GlobalDialog
             footer={
                 <div className={styles.activityDialogFooter}>
-                    <Button block onClick={onClose} size="large" variant="outline">
+                    <Button onClick={onClose} size="large" variant="outline">
                         关闭
                     </Button>
+                    {activity ? (
+                        <Button href={indexActivityHref(activity.id)} size="large" tag="a" theme="primary">
+                            查看活动详情
+                        </Button>
+                    ) : null}
                 </div>
             }
             onClose={onClose}
@@ -1204,6 +1247,7 @@ function ActivityDialog({ activity, onClose }: { activity: Activity | null; onCl
                                     <CalendarIcon size={40} />
                                 </span>
                             }
+                            previewUrl={activity.coverUrl}
                             priority
                             sizes="min(880px, 100vw)"
                         />

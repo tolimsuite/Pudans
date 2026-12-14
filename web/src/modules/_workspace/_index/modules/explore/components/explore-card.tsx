@@ -47,11 +47,13 @@ type ExploreCardProps = {
     onDismiss?: () => void;
     onLike?: () => void;
     onOpen?: (item: ExploreItem, trigger: HTMLButtonElement) => void;
+    onRecreate?: () => void;
     onRetry?: () => void;
     priority?: boolean;
     progress?: number;
     queuePosition?: number;
     retrying?: boolean;
+    recreateLabel?: string;
     status?: ExploreCardStatus;
 };
 
@@ -94,11 +96,13 @@ export function ExploreCard({
     onFavorite,
     onLike,
     onOpen,
+    onRecreate,
     onRetry,
     priority = false,
     progress,
     queuePosition,
     retrying = false,
+    recreateLabel,
     status,
 }: ExploreCardProps) {
     // 卡片以独立按钮承载详情入口，重试操作保持为按钮避免嵌套
@@ -334,8 +338,13 @@ export function ExploreCard({
                         </span>
                     ) : null}
                 </span>
-                {onRetry || onDismiss ? (
+                {onRetry || onRecreate || onDismiss ? (
                     <span className={styles.cardRetryRow}>
+                        {onRecreate ? (
+                            <Button onClick={onRecreate} size="small" theme="primary" variant="outline">
+                                {recreateLabel ?? "重新创建"}
+                            </Button>
+                        ) : null}
                         {onRetry ? (
                             <Button
                                 disabled={retrying}
