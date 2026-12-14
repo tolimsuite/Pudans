@@ -140,3 +140,7 @@ export function indexGenerationHref(name: string): string {
 export function indexExploreWorkHref(name: string): string {
     return `${INDEX_BASE_PATH}/${INDEX_DETAIL_PATH_KEYS.explore}/${encodeURIComponent(name)}`;
 }
+
+export function indexActivityHref(name: string): string {
+    return `${INDEX_BASE_PATH}/${INDEX_DETAIL_PATH_KEYS.activity}/${encodeURIComponent(name)}`;
+}

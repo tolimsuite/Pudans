@@ -434,4 +434,58 @@ class ActivityEndpointTest {
                 .isEqualTo(12);
     }
 
+    @Test
+    void activityFeedExposesSignedCoverUrl() {
+        var activity = activityWithCover("https://cdn.example/cover?token=feed");
+        when(identity.resolve(any())).thenReturn(Mono.just(ALICE));
+        when(activities.feed(ALICE, null, null, null, null))
+                .thenReturn(Mono.just(new ActivityFeed(List.of(activity), null, 20, null, NOW)));
+
+        client.get()
+                .uri("/activities/-/feed")
+                .exchange()
+                .expectStatus()
+                .isOk()
+                .expectBody()
+                .jsonPath("$.items[0].coverUrl")
+                .isEqualTo("https://cdn.example/cover?token=feed");
+    }
+
+    @Test
+    void activityViewExposesSignedCoverUrl() {
+        var activity = activityWithCover("https://cdn.example/cover?token=view");
+        when(identity.resolve(any())).thenReturn(Mono.just(ALICE));
+        when(activities.view(ALICE, activity.id())).thenReturn(Mono.just(activity));
+
+        client.get()
+                .uri("/activities/{id}/view", activity.id())
+                .exchange()
+                .expectStatus()
+                .isOk()
+                .expectBody()
+                .jsonPath("$.coverUrl")
+                .isEqualTo("https://cdn.example/cover?token=view");
+    }
+
+    private static Activity activityWithCover(String coverUrl) {
+        return new Activity(
+                UUID.randomUUID(),
+                "bob",
+                "workspace-b",
+                "活动",
+                "描述",
+                null,
+                null,
+                null,
+                null,
+                CreationValues.CONTENT_STATUS_PUBLISHED,
+                CreationValues.VISIBILITY_PUBLIC,
+                true,
+                NOW.minusSeconds(3600),
+                NOW.plusSeconds(3600),
+                NOW,
+                NOW,
+                coverUrl);
+    }
+
 }

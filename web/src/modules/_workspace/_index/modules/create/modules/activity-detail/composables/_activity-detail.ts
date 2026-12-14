@@ -16,6 +16,7 @@ export type ActivityRecord = {
     categoryKey?: string | null;
     rules?: string | null;
     coverAssetId?: string | null;
+    coverUrl?: string | null;
     templateId?: string | null;
     status?: string | null;
     visibility?: string | null;
@@ -90,6 +91,48 @@ export function isSubmissionEligible(work: WorkRecord): boolean {
 // 标题为空时统一兜底，避免投稿列表出现空单元格。
 export function activityWorkTitle(work?: WorkRecord | null): string {
     return work?.title?.trim() || "未命名作品";
+}
+
+type ActivitySubmissionPhase = "ended" | "ongoing" | "upcoming";
+
+// 投稿时间窗与后端一致：到达结束时刻即关闭，未到开始时刻不可提交。
+function activitySubmissionPhase(
+    activity: Pick<ActivityRecord, "startsAt" | "endsAt"> | null | undefined,
+    now = Date.now(),
+): ActivitySubmissionPhase {
+    const startsAt = activity?.startsAt ? Date.parse(activity.startsAt) : Number.NaN;
+
+    if (Number.isFinite(startsAt) && now < startsAt) {
+        return "upcoming";
+    }
+
+    const endsAt = activity?.endsAt ? Date.parse(activity.endsAt) : Number.NaN;
+
+    return Number.isFinite(endsAt) && now >= endsAt ? "ended" : "ongoing";
+}
+
+// 未上架活动同样不可投稿，提示文案与后端校验保持一致。
+export function activitySubmissionNotice(
+    activity: ActivityRecord | null | undefined,
+    now = Date.now(),
+): string | undefined {
+    if (!activity) {
+        return undefined;
+    }
+    if (activity.status !== "published") {
+        return "活动尚未上架，暂不能投稿。";
+    }
+
+    const phase = activitySubmissionPhase(activity, now);
+
+    if (phase === "upcoming") {
+        return "活动尚未开始，开始后即可投稿。";
+    }
+    if (phase === "ended") {
+        return "活动已结束，投稿已关闭。";
+    }
+
+    return undefined;
 }
 
 export async function getActivityView(name: string): Promise<ActivityRecord> {

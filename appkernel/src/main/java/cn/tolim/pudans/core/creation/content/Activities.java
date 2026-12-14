@@ -10,9 +10,11 @@ import cn.tolim.pudans.contract.creation.dto.ActivitySubmissionRequest;
 import cn.tolim.pudans.contract.creation.dto.ActivityUpsertRequest;
 import cn.tolim.pudans.contract.creation.dto.WorkPage;
 import cn.tolim.pudans.core.creation.archive.Assets;
+import cn.tolim.pudans.core.storage.StorageTransfer;
 import cn.tolim.pudans.infra.exception.ApiException;
 import cn.tolim.pudans.infra.r2dbc.creation.ActivityRepository;
 import cn.tolim.pudans.infra.r2dbc.creation.ActivitySubmissionRepository;
+import cn.tolim.pudans.infra.r2dbc.creation.AssetRepository;
 import cn.tolim.pudans.infra.r2dbc.creation.CreationCursor;
 import cn.tolim.pudans.infra.utils.RequestIdentity;
 import java.time.Clock;
@@ -27,6 +29,7 @@ import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 @Service
@@ -62,6 +65,10 @@ public class Activities {
 
     private final Templates templates;
 
+    private final AssetRepository assetRepository;
+
+    private final StorageTransfer storageTransfer;
+
     private Clock clock = Clock.systemUTC();
 
     // 公开活动流只返回已上架官方活动，草稿和私有活动不进入前台。
@@ -75,18 +82,19 @@ public class Activities {
         var position = CreationCursor.decode(cursor, "activity-cursor-invalid");
         return activities
                 .feed(q, category, position, limit + 1)
-                .map(fetched -> {
+                .flatMap(fetched -> {
                     var hasMore = fetched.size() > limit;
                     var items = hasMore ? fetched.subList(0, limit) : fetched;
                     var nextCursor = hasMore && !items.isEmpty()
                             ? CreationCursor.encode(sortAt(items.getLast()), items.getLast().id())
                             : null;
-                    return new ActivityFeed(
-                            List.copyOf(items),
-                            nextCursor,
-                            limit,
-                            items.isEmpty() ? EMPTY_STATE : null,
-                            now());
+                    return enrichCovers(items)
+                            .map(enriched -> new ActivityFeed(
+                                    List.copyOf(enriched),
+                                    nextCursor,
+                                    limit,
+                                    enriched.isEmpty() ? EMPTY_STATE : null,
+                                    now()));
                 });
     }
 
@@ -114,7 +122,10 @@ public class Activities {
     }
 
     public Mono<Activity> view(RequestIdentity identity, UUID activityId) {
-        return requireVisible(identity, activityId);
+        return requireVisible(identity, activityId)
+                .flatMap(activity -> isPublicOfficial(activity)
+                        ? withCoverUrl(activity)
+                        : Mono.just(activity));
     }
 
     // 活动作品页只列出该活动下已公开上架的作品。
@@ -322,12 +333,15 @@ public class Activities {
                         }
                         return submissions
                                 .find(activity.id(), work.id())
+                                .flatMap(existing -> reuseOrResubmitSubmission(existing, activity))
                                 .switchIfEmpty(Mono.defer(() -> insertSubmission(
-                                        identity, activity, work.id())));
+                                        identity, activity, work.id())))
+                                .onErrorResume(DuplicateKeyException.class, ignored -> submissions
+                                        .find(activity.id(), work.id())
+                                        .flatMap(existing -> reuseOrResubmitSubmission(
+                                                existing, activity)));
                     });
                 })
-                .onErrorResume(DuplicateKeyException.class, ignored -> submissions.find(
-                        activityId, request.workId()))
                 .switchIfEmpty(Mono.error(new ApiException(
                         HttpStatus.CONFLICT, "activity-submission-conflict", "活动提交发生并发冲突。")));
     }
@@ -554,6 +568,52 @@ public class Activities {
                 null,
                 now,
                 now));
+    }
+
+    // 已通过的重复投稿保持幂等，被拒绝的投稿重新进入待审队列。
+    private Mono<ActivitySubmission> reuseOrResubmitSubmission(
+            ActivitySubmission existing, Activity activity) {
+        if (CreationValues.SUBMISSION_STATUS_REJECTED.equals(existing.status())) {
+            var submittedAt = now();
+            return submissions
+                    .resubmit(activity.id(), existing.id(), submittedAt, submittedAt)
+                    .switchIfEmpty(Mono.error(reviewConflict(
+                            "activity-submission-not-resubmittable",
+                            "提交状态已变更，无法重新提交。")));
+        }
+        if (CreationValues.SUBMISSION_STATUS_SUBMITTED.equals(existing.status())
+                || CreationValues.SUBMISSION_STATUS_APPROVED.equals(existing.status())) {
+            return Mono.just(existing);
+        }
+        return Mono.error(reviewConflict(
+                "activity-submission-state-invalid", "提交状态无效。"));
+    }
+
+    // 公开活动封面按资产文件签名，单条失败不影响整页列表。
+    private Mono<List<Activity>> enrichCovers(List<Activity> items) {
+        return Flux.fromIterable(items)
+                .concatMap(this::withCoverUrl)
+                .collectList();
+    }
+
+    // 封面资产缺失或签名失败时降级为空地址。
+    private Mono<Activity> withCoverUrl(Activity activity) {
+        if (activity.coverAssetId() == null) {
+            return Mono.just(activity);
+        }
+        return assetRepository
+                .findById(activity.coverAssetId())
+                .flatMap(asset -> {
+                    if (!StringUtils.hasText(asset.storageFileId())) {
+                        return Mono.just(activity);
+                    }
+                    return storageTransfer
+                            .downloadUrl(asset.storageFileId(), null)
+                            .map(url -> activity.withCoverUrl(url.url()))
+                            .onErrorResume(error -> Mono.just(activity));
+                })
+                .onErrorResume(error -> Mono.just(activity))
+                .defaultIfEmpty(activity);
     }
 
     private static Instant sortAt(Activity activity) {

@@ -76,6 +76,20 @@ public class ActivitySubmissionRepository {
                 review_note, submitted_at, reviewed_at, created_at, updated_at
             """;
 
+    private static final String RESUBMIT_SQL = """
+            UPDATE activity_submissions
+               SET status = :submittedStatus,
+                   review_note = NULL,
+                   reviewed_at = NULL,
+                   submitted_at = :submittedAt,
+                   updated_at = :updatedAt
+             WHERE activity_id = :activityId
+               AND id = :id
+               AND status = :rejectedStatus
+            RETURNING id, activity_id, work_id, owner_id, workspace_id, status,
+                review_note, submitted_at, reviewed_at, created_at, updated_at
+            """;
+
     private final DatabaseClient databaseClient;
 
     public Mono<ActivitySubmission> insert(ActivitySubmission submission) {
@@ -167,6 +181,21 @@ public class ActivitySubmissionRepository {
                 .bind("updatedAt", CreationRows.offset(updatedAt));
         spec = bindNullable(spec, "reviewNote", reviewNote, String.class);
         return spec.map((row, metadata) -> map(row)).one();
+    }
+
+    // 被拒绝的投稿重新进入待审队列，保留原记录与创建时间。
+    public Mono<ActivitySubmission> resubmit(
+            UUID activityId, UUID id, Instant submittedAt, Instant updatedAt) {
+        return databaseClient
+                .sql(RESUBMIT_SQL)
+                .bind("activityId", activityId)
+                .bind("id", id)
+                .bind("submittedStatus", CreationValues.SUBMISSION_STATUS_SUBMITTED)
+                .bind("rejectedStatus", CreationValues.SUBMISSION_STATUS_REJECTED)
+                .bind("submittedAt", CreationRows.offset(submittedAt))
+                .bind("updatedAt", CreationRows.offset(updatedAt))
+                .map((row, metadata) -> map(row))
+                .one();
     }
 
     private static ActivitySubmission map(Row row) {
