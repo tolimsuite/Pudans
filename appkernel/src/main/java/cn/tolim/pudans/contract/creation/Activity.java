@@ -19,4 +19,64 @@ public record Activity(
         Instant startsAt,
         Instant endsAt,
         Instant createdAt,
-        Instant updatedAt) {}
+        Instant updatedAt,
+        String coverUrl) {
+
+    public Activity(
+            UUID id,
+            String ownerId,
+            String workspaceId,
+            String title,
+            String description,
+            String categoryKey,
+            String rules,
+            UUID coverAssetId,
+            UUID templateId,
+            String status,
+            String visibility,
+            boolean official,
+            Instant startsAt,
+            Instant endsAt,
+            Instant createdAt,
+            Instant updatedAt) {
+        this(
+                id,
+                ownerId,
+                workspaceId,
+                title,
+                description,
+                categoryKey,
+                rules,
+                coverAssetId,
+                templateId,
+                status,
+                visibility,
+                official,
+                startsAt,
+                endsAt,
+                createdAt,
+                updatedAt,
+                null);
+    }
+
+    public Activity withCoverUrl(String coverUrl) {
+        return new Activity(
+                id,
+                ownerId,
+                workspaceId,
+                title,
+                description,
+                categoryKey,
+                rules,
+                coverAssetId,
+                templateId,
+                status,
+                visibility,
+                official,
+                startsAt,
+                endsAt,
+                createdAt,
+                updatedAt,
+                coverUrl);
+    }
+}

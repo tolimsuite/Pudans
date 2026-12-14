@@ -25,6 +25,7 @@ import { type WorkRecord } from "@/modules/_workspace/_index/composables/_work";
 import {
     exploreStatusLabel,
     exploreStatusTheme,
+    exploreWorkThumbnailUrl,
 } from "@/modules/_workspace/_index/modules/explore/composables/_explore";
 import { INDEX_PAGE_KEYS, indexExploreWorkHref, indexPageHref } from "@/routes/(_workspace)/(_index)/paths";
 
@@ -33,6 +34,7 @@ import {
     type ActivityWorkPage,
     activityCandidateWorksQueryKey,
     activityQueryKey,
+    activitySubmissionNotice,
     activitySubmissionsQueryKey,
     activityVisibilityLabel,
     activityWorkTitle,
@@ -95,6 +97,7 @@ function ActivityWorkCard({ ownerLabel, work }: ActivityWorkCardProps) {
                             <ImageIcon size={26} />
                         </span>
                     }
+                    previewUrl={exploreWorkThumbnailUrl(work.id)}
                     sizes={WORK_THUMB_SIZES}
                 />
             </div>
@@ -319,6 +322,8 @@ export function ActivityDetailView({ name }: ActivityDetailViewProps) {
     }, [works]);
     const title = activity?.title?.trim() || "创作活动";
     const visibilityLabel = activityVisibilityLabel(activity?.visibility);
+    const submissionNotice = activitySubmissionNotice(activity);
+    const submissionOpen = Boolean(activity) && !submissionNotice;
     const worksEmptyState = worksQuery.data?.pages[0]?.emptyState ?? "该活动还没有公开作品。";
     const submissionsEmptyState = submissionsQuery.data?.emptyState ?? "你还没有投稿该活动。";
     const liveMessage = activityQuery.isPending
@@ -403,6 +408,7 @@ export function ActivityDetailView({ name }: ActivityDetailViewProps) {
                                     </span>
                                 }
                                 priority
+                                previewUrl={activity.coverUrl}
                                 sizes={HERO_SIZES}
                             />
                         </div>
@@ -530,8 +536,10 @@ export function ActivityDetailView({ name }: ActivityDetailViewProps) {
                                             </div>
                                         ) : null}
                                     </div>
+                                    {submissionNotice ? <p className={styles.sectionHint}>{submissionNotice}</p> : null}
                                     <button
                                         className={styles.actionButton}
+                                        disabled={!submissionOpen}
                                         onClick={() => setDialogOpen(true)}
                                         type="button"
                                     >
