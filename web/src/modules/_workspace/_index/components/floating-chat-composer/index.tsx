@@ -1,6 +1,6 @@
 "use client";
 
-import { type ChangeEvent, startTransition, useEffect, useRef, useState } from "react";
+import { type ChangeEvent, startTransition, useEffect, useMemo, useRef, useState } from "react";
 
 import { QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 import { type TdChatSenderParams } from "@tdesign-react/chat";
@@ -10,6 +10,13 @@ import { useMessagePrompt } from "@/hooks/ui/use-message-prompt";
 import { createPreviewUrl, revokePreviewUrl } from "@/hooks/utils/use-object-url";
 import type { CreationReference } from "@/stores/_workspace/creation-reference-store";
 
+import {
+    type PromptRiskCheckResult,
+    PromptRiskClient,
+    PromptRiskMonitor,
+    PromptRiskSubmitGate,
+    shouldShowPromptRiskWarning,
+} from "../../composables/_prompt-risk";
 import styles from "../../styles/floating-chat-composer.module.css";
 import { ChatSenderWithSlots } from "../chat-sender-with-slots";
 import { ComposerCollapsedBar } from "./composer-collapsed-bar";
@@ -24,6 +31,7 @@ import {
     type ComposerMediaMode,
     type ComposerModelOption,
     type ComposerModelValue,
+    type ComposerPromptRiskCheck,
     type ComposerSettingsValue,
     type ComposerSubmission,
     type ComposerTemplatePreset,
@@ -41,6 +49,7 @@ import {
     preferredComposerModelOption,
 } from "./composer-types";
 import { ComposerUpload } from "./composer-upload";
+import { PromptRiskNotice } from "./prompt-risk-notice";
 
 const IMAGE_MAX_PROMPT_LENGTH = 20000;
 const VIDEO_MAX_PROMPT_LENGTH = 5000;
@@ -70,6 +79,7 @@ type FloatingChatComposerProps = {
     defaultMediaMode?: ComposerMediaMode;
     modelsByMediaMode?: Partial<Record<ComposerMediaMode, readonly ComposerModelOption[]>>;
     modelsLoading?: boolean;
+    onCheckPromptRisk?: ComposerPromptRiskCheck;
     onCreationReferenceApplied?: (key: string) => void;
     onSend?: (submission: ComposerSubmission) => Promise<void>;
     onTemplatePresetApplied?: (key: string) => void;
@@ -77,6 +87,18 @@ type FloatingChatComposerProps = {
     placeholderOverride?: string;
     templatePreset?: ComposerTemplatePreset | null;
 };
+
+function composerPromptOperation(mediaMode: "image" | "video", toolMode: ComposerToolMode, hasInput: boolean): string {
+    if (toolMode === "default" || (toolMode === "text" && hasInput)) {
+        if (mediaMode === "image") {
+            return hasInput ? "edit" : "text";
+        }
+
+        return hasInput ? "reference" : "text";
+    }
+
+    return toolMode;
+}
 
 function toAttachment(file: File): ChatAttachment {
     return {
@@ -139,6 +161,7 @@ export function FloatingChatComposer({
     defaultMediaMode = DEFAULT_COMPOSER_MEDIA_MODE,
     modelsByMediaMode = EMPTY_MODELS_BY_MEDIA_MODE,
     modelsLoading = false,
+    onCheckPromptRisk,
     onCreationReferenceApplied,
     onSend,
     onTemplatePresetApplied,
@@ -180,6 +203,7 @@ export function FloatingChatComposer({
     const [quantity, setQuantity] = useState(() =>
         normalizeComposerQuantity(initialModelOption, initialMediaMode, undefined),
     );
+    const [promptRiskWarning, setPromptRiskWarning] = useState<PromptRiskCheckResult | null>(null);
     const [submitting, setSubmitting] = useState(false);
     const submittingRef = useRef(false);
     const [collapsed, setCollapsed] = useState(true);
@@ -200,6 +224,23 @@ export function FloatingChatComposer({
     const referenceInputRef = useRef<HTMLInputElement>(null);
     const singleVideoInputRef = useRef<HTMLInputElement>(null);
     const videoInputRef = useRef<HTMLInputElement>(null);
+    const promptRiskClient = useMemo(
+        () =>
+            new PromptRiskClient((input, signal) => {
+                return onCheckPromptRisk
+                    ? onCheckPromptRisk(input, signal)
+                    : Promise.reject(new Error("提示词风险预检未配置。"));
+            }),
+        [onCheckPromptRisk],
+    );
+    const promptRiskMonitor = useMemo(
+        () =>
+            new PromptRiskMonitor(promptRiskClient, (result) => {
+                setPromptRiskWarning(shouldShowPromptRiskWarning(result) ? result : null);
+            }),
+        [promptRiskClient],
+    );
+    const promptRiskGate = useMemo(() => new PromptRiskSubmitGate(promptRiskMonitor), [promptRiskMonitor]);
 
     useEffect(() => {
         const collapsedLayer = collapsedLayerRef.current;
@@ -235,6 +276,8 @@ export function FloatingChatComposer({
 
         return () => cancelAnimationFrame(frame);
     }, [collapsed]);
+
+    useEffect(() => () => promptRiskMonitor.destroy(), [promptRiskMonitor]);
 
     useEffect(() => {
         if (!templatePreset || appliedTemplateKeyRef.current === templatePreset.key) {
@@ -535,6 +578,40 @@ export function FloatingChatComposer({
                           : placeholder);
     const inputHint = placeholderOverride ? undefined : composerInputHint(selectedModelOption, mediaMode, toolMode);
     const resolvedPlaceholder = inputHint ? `${basePlaceholder} ${inputHint}` : basePlaceholder;
+    const hasPromptRiskInput = isFrameMode
+        ? Boolean(firstFrame || lastFrame)
+        : isMotionMode
+          ? Boolean(motionImage && motionVideo)
+          : isEditVideoMode
+            ? Boolean(singleVideo || attachments.length > 0)
+            : isContinueMode
+              ? Boolean(singleVideo)
+              : attachments.length > 0;
+
+    useEffect(() => {
+        if (!onCheckPromptRisk || mediaMode === "audio" || !selectedModel || !value.trim()) {
+            promptRiskMonitor.update(null);
+            return;
+        }
+
+        promptRiskMonitor.update({
+            mediaType: mediaMode,
+            modelId: selectedModelOption?.requestId ?? selectedModel,
+            operation: composerPromptOperation(mediaMode, toolMode, hasPromptRiskInput),
+            prompt: value,
+            provider: selectedModelOption?.provider,
+        });
+    }, [
+        hasPromptRiskInput,
+        mediaMode,
+        onCheckPromptRisk,
+        promptRiskMonitor,
+        selectedModel,
+        selectedModelOption?.provider,
+        selectedModelOption?.requestId,
+        toolMode,
+        value,
+    ]);
 
     const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
         const files = Array.from(event.currentTarget.files ?? []);
@@ -617,6 +694,7 @@ export function FloatingChatComposer({
     };
 
     const clearComposerInput = () => {
+        setPromptRiskWarning(null);
         setValue("");
         setAudioTags([]);
         setAttachments([]);
@@ -627,7 +705,7 @@ export function FloatingChatComposer({
         setMotionVideo(null);
     };
 
-    const submitPrompt = async (promptValue: string, promptAttachments?: ChatAttachment[]) => {
+    const submitPrompt = async (promptValue: string, promptAttachments?: ChatAttachment[], skipPromptRisk = false) => {
         const prompt = promptValue.trim();
         const resolvedAttachments = promptAttachments ?? resolvePromptAttachments();
         const files = resolvedAttachments.flatMap((attachment) => (attachment.raw ? [attachment.raw] : []));
@@ -665,6 +743,21 @@ export function FloatingChatComposer({
         submittingRef.current = true;
         setSubmitting(true);
         try {
+            if (!skipPromptRisk && onCheckPromptRisk && mediaMode !== "audio") {
+                const decision = await promptRiskGate.beforeSubmit({
+                    mediaType: mediaMode,
+                    modelId: selectedModelOption?.requestId ?? selectedModel,
+                    operation: composerPromptOperation(mediaMode, toolMode, files.length > 0),
+                    prompt,
+                    provider: selectedModelOption?.provider,
+                });
+
+                if (decision.action === "warn") {
+                    setPromptRiskWarning(decision.result);
+                    setCollapsed(false);
+                    return;
+                }
+            }
             await onSend({
                 audioEnabled,
                 audioSettings,
@@ -691,6 +784,17 @@ export function FloatingChatComposer({
 
     const handleSend = (event: CustomEvent<TdChatSenderParams>) => {
         void submitPrompt(event.detail.value, resolvePromptAttachments());
+    };
+
+    const continueGeneration = () => {
+        setPromptRiskWarning(null);
+        void submitPrompt(value, resolvePromptAttachments(), true);
+    };
+
+    const editPromptFromRisk = () => {
+        setPromptRiskWarning(null);
+        setCollapsed(false);
+        requestAnimationFrame(() => focusComposerInput(senderRef.current));
     };
 
     const updateSettings = (next: Partial<ComposerSettingsValue>) => {
@@ -829,6 +933,7 @@ export function FloatingChatComposer({
     };
 
     const changeComposerValue = (nextValue: string) => {
+        setPromptRiskWarning(null);
         setValue(nextValue);
 
         if (isAudioMode) {
@@ -1032,6 +1137,13 @@ export function FloatingChatComposer({
                         textareaProps={{ maxlength: maxPromptLength }}
                         value={value}
                     />
+                    {promptRiskWarning && !collapsed ? (
+                        <PromptRiskNotice
+                            onContinue={continueGeneration}
+                            onEdit={editPromptFromRisk}
+                            result={promptRiskWarning}
+                        />
+                    ) : null}
                 </motion.div>
                 <motion.div
                     animate={{ opacity: collapsed ? 1 : 0 }}

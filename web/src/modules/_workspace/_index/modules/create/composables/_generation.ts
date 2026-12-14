@@ -1,3 +1,5 @@
+import { useMemo } from "react";
+
 import {
     type AiCreationCatalog,
     type AiCreationMediaMode,
@@ -6,11 +8,13 @@ import {
     type GenerationTaskSummary,
     axiosInstance,
 } from "@pudans-dev/api-client";
-import { useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 
 import { csrfHeaders } from "@/modules/_auth/composables/_auth-login";
 import { CREATION_CATALOG_QUERY_KEY } from "@/modules/_workspace/_console/modules/dans/composables/_query-keys";
+import { useGenerationSensitiveNotice } from "@/modules/_workspace/_console/modules/dans/creation-tasks/composables/_task-notice";
 import { isActiveGenerationTaskStatus } from "@/modules/_workspace/_console/modules/dans/creation-tasks/composables/_task-status";
+import type { PromptRiskCheckInput, PromptRiskCheckResult } from "@/modules/_workspace/_index/composables/_prompt-risk";
 
 import { uploadWorkspaceAssets } from "../../../composables/_workspace-assets";
 import { GENERATION_TASKS_QUERY_ROOT, useGenerationTaskEvents } from "./_generation-events";
@@ -68,21 +72,35 @@ export function resolveGenerationAspectRatio(
     );
 }
 
+type GenerationTaskPage = {
+    items?: GenerationTaskSummary[];
+    nextCursor?: string | null;
+};
+
+function flattenTaskPages(data: { pages?: readonly GenerationTaskPage[] } | undefined): GenerationTaskSummary[] {
+    return data?.pages?.flatMap((page) => page.items ?? []) ?? [];
+}
+
 // 活跃任务由 SSE 驱动，30 秒轮询只用于断流兜底。
 export function useCreationTasks(limit = 24, enabled = true) {
-    const query = useQuery({
+    const query = useInfiniteQuery({
         enabled,
-        queryFn: () => listGenerationTasks(limit),
+        initialPageParam: null as string | null,
+        queryFn: ({ pageParam }) => listGenerationTaskPage(limit, undefined, pageParam),
+        getNextPageParam: (lastPage) => lastPage.nextCursor ?? null,
         queryKey: [...CREATION_TASKS_QUERY_KEY, limit],
         refetchInterval: (query) => {
-            const tasks = query.state.data ?? [];
+            const tasks = flattenTaskPages(query.state.data);
 
             return tasks.some((task) => isActiveGenerationTask(task)) ? 30_000 : false;
         },
     });
-    useGenerationTaskEvents(query.data ?? []);
+    const tasks = useMemo(() => flattenTaskPages(query.data), [query.data]);
 
-    return query;
+    useGenerationTaskEvents(tasks);
+    useGenerationSensitiveNotice(tasks);
+
+    return { query, tasks };
 }
 
 export type CreationSettingValues = {
@@ -127,13 +145,35 @@ export async function getCreationCatalog(): Promise<AiCreationCatalog> {
     return { mediaModes: response.data.mediaModes ?? [] };
 }
 
-export async function listGenerationTasks(limit = 8, sessionId?: string): Promise<GenerationTaskSummary[]> {
-    const response = await axiosInstance.get<{ items?: GenerationTaskSummary[] }>(
-        `${API_ROOT}/generationtasks/-/mine`,
-        { params: sessionId ? { limit, sessionId } : { limit } },
+export async function checkPromptRisk(
+    input: PromptRiskCheckInput,
+    signal?: AbortSignal,
+): Promise<PromptRiskCheckResult> {
+    const response = await axiosInstance.post<PromptRiskCheckResult>(
+        `${API_ROOT}/generationtasks/-/prompt-check`,
+        input,
+        { headers: csrfHeaders(), signal },
     );
 
-    return response.data.items ?? [];
+    return response.data;
+}
+
+export async function listGenerationTasks(limit = 8, sessionId?: string): Promise<GenerationTaskSummary[]> {
+    const page = await listGenerationTaskPage(limit, sessionId);
+
+    return page.items ?? [];
+}
+
+async function listGenerationTaskPage(
+    limit = 8,
+    sessionId?: string,
+    before?: string | null,
+): Promise<GenerationTaskPage> {
+    const response = await axiosInstance.get<GenerationTaskPage>(`${API_ROOT}/generationtasks/-/mine`, {
+        params: { limit, sessionId, before: before ?? undefined },
+    });
+
+    return response.data;
 }
 
 // 会话历史按会话拉取生成任务，未终结任务保持轮询。
@@ -149,6 +189,7 @@ export function useSessionGenerationTasks(sessionId: string | null) {
         },
     });
     useGenerationTaskEvents(query.data ?? []);
+    useGenerationSensitiveNotice(query.data ?? []);
 
     return query;
 }

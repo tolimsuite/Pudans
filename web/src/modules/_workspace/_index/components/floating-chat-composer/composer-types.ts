@@ -7,6 +7,7 @@ import {
     nearestNumber,
     safeVideoResolution,
 } from "../../composables/_creation-parameters";
+import type { PromptRiskCheckInput, PromptRiskCheckResult } from "../../composables/_prompt-risk";
 import type { AiChatComposerFeatureKind } from "../ai-chat-composer/chat-input-types";
 
 export type ComposerMediaMode = "audio" | "image" | "video";
@@ -89,6 +90,11 @@ export type ComposerSubmission = {
     toolMode: ComposerToolMode;
 };
 
+export type ComposerPromptRiskCheck = (
+    input: PromptRiskCheckInput,
+    signal?: AbortSignal,
+) => Promise<PromptRiskCheckResult>;
+
 export const DEFAULT_COMPOSER_MEDIA_MODE: ComposerMediaMode = "video";
 const DEFAULT_COMPOSER_TOOL_MODE: ComposerToolMode = "text";
 const DEFAULT_COMPOSER_IMAGE_TOOL_MODE: ComposerToolMode = "default";
@@ -132,6 +138,21 @@ export function composerModelsForToolMode(
 // 优先选中管理员配置的默认模型，缺失时回落到首个可用模型。
 export function preferredComposerModelOption(models: readonly ComposerModelOption[]): ComposerModelOption | undefined {
     return models.find((option) => option.isDefault) ?? models[0];
+}
+
+export function findComposerModelOption(
+    models: readonly ComposerModelOption[],
+    modelId?: string | null,
+): ComposerModelOption | undefined {
+    const normalized = modelId?.trim().toLowerCase();
+
+    if (!normalized) {
+        return undefined;
+    }
+
+    return models.find(
+        (model) => model.id.toLowerCase() === normalized || model.requestId?.trim().toLowerCase() === normalized,
+    );
 }
 
 type ComposerReferenceLimits = {
