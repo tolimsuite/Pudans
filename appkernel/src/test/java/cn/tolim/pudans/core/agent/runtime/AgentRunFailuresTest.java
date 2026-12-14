@@ -94,6 +94,17 @@ class AgentRunFailuresTest {
         assertThat(AgentRunFailures.sanitize(run)).isSameAs(run);
     }
 
+    @Test
+    void recognizesStoredSensitiveInputFailuresForHistoryFiltering() {
+        assertThat(AgentRunFailures.sensitiveInput(
+                        "agent-input-sensitive", AgentRunFailures.SENSITIVE_INPUT_MESSAGE))
+                .isTrue();
+        assertThat(AgentRunFailures.sensitiveInput(null, SENSITIVE_PROVIDER_PAYLOAD))
+                .isTrue();
+        assertThat(AgentRunFailures.sensitiveInput("agent-provider-failed", "模型服务调用失败"))
+                .isFalse();
+    }
+
     private static AgentRun run(String status, String errorCode, String errorMessage) {
         var now = Instant.now();
         return new AgentRun(

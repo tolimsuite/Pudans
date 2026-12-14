@@ -36,8 +36,10 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.PageRequest;
@@ -195,7 +197,30 @@ public class AgentContexts {
                                 || !excludeRunId.equals(message.getRunId())
                                 || isSummary(message))
                         .collectList()
+                        .flatMap(this::excludeRejectedInputs)
                         .map(items -> new LoadedContext(summary.orElse(null), items)));
+    }
+
+    // 被风控拒绝的用户输入不再回放，避免同一会话的后续请求持续失败。
+    private Mono<List<AgentMessageEntity>> excludeRejectedInputs(List<AgentMessageEntity> messages) {
+        var runIds = messages.stream()
+                .filter(message -> "user".equals(message.getRole()))
+                .map(AgentMessageEntity::getRunId)
+                .filter(Objects::nonNull)
+                .distinct()
+                .toList();
+        if (runIds.isEmpty()) {
+            return Mono.just(messages);
+        }
+        return runs.findAllById(runIds)
+                .filter(run -> AgentRunFailures.sensitiveInput(run.getErrorCode(), run.getErrorMessage()))
+                .map(AgentRunEntity::getId)
+                .collect(Collectors.toSet())
+                .map(rejected -> messages.stream()
+                        .filter(message -> !"user".equals(message.getRole())
+                                || message.getRunId() == null
+                                || !rejected.contains(message.getRunId()))
+                        .toList());
     }
 
     private Mono<AgentRunEntity> latestCompletedRun(UUID sessionId) {

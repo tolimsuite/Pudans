@@ -2,6 +2,7 @@ package cn.tolim.pudans.core.agent.runtime;
 
 import cn.tolim.pudans.contract.agent.AgentRun;
 import cn.tolim.pudans.contract.agent.dto.AgentRunEvent;
+import cn.tolim.pudans.core.ai.gateway.ProviderFailureSignals;
 import cn.tolim.pudans.infra.contract.utils.JsonUtils;
 import cn.tolim.pudans.infra.exception.ApiException;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -104,7 +105,7 @@ final class AgentRunFailures {
             var detail = textValue(values.get("message"));
             var normalizedDetail = (type + " " + code + " " + detail + " " + message).toLowerCase(Locale.ROOT);
             invalidRequest |= normalizedDetail.contains("invalid_request_error");
-            sensitiveInput |= normalizedDetail.contains("new_sensitive") || "1026".equals(code);
+            sensitiveInput |= ProviderFailureSignals.sensitiveInput(code, normalizedDetail);
             authenticationFailed |= normalizedDetail.contains("authentication_error")
                     || normalizedDetail.contains("permission_error");
             modelNotFound |= normalizedDetail.contains("not_found_error");
@@ -205,6 +206,14 @@ final class AgentRunFailures {
         }
         var failure = from(new RuntimeException(message));
         return new Failure(failure.code(), failure.message(), failure.requestId());
+    }
+
+    static boolean sensitiveInput(String code, String message) {
+        if ("agent-input-sensitive".equals(code)) {
+            return true;
+        }
+        return StringUtils.hasText(message)
+                && "agent-input-sensitive".equals(fromStored(code, message).code());
     }
 
     private static boolean providerFailureText(String message) {

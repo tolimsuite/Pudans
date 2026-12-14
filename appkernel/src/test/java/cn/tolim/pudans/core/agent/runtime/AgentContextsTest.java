@@ -253,6 +253,36 @@ class AgentContextsTest {
     }
 
     @Test
+    void excludesModerationRejectedInputFromLaterContext() {
+        var session = session();
+        var model = model(128_000);
+        var route = route(model);
+        var rejectedRun = run(
+                session.getId(),
+                UUID.randomUUID(),
+                "agent-input-sensitive",
+                AgentRunFailures.SENSITIVE_INPUT_MESSAGE);
+        var rejected = message("user", "被风控拒绝的输入", session.getId());
+        rejected.setRunId(rejectedRun.getId());
+        var normal = message("user", "之前正常的提问", session.getId());
+        var context = new AgentRunContext(
+                UUID.randomUUID(), session.getId(), "alice", "workspace-a", model.id(), "work", null,
+                List.of(), Set.of(), "新的生成请求", null, null, "", List.of(), null);
+        when(messages.findBySessionIdAndRoleOrderByCreatedAtDesc(session.getId(), "system"))
+                .thenReturn(Flux.empty());
+        when(messages.findBySessionIdOrderByCreatedAtDesc(any(), any()))
+                .thenReturn(Flux.just(normal, rejected));
+        when(runs.findAllById(List.of(rejectedRun.getId()))).thenReturn(Flux.just(rejectedRun));
+
+        StepVerifier.create(contexts.compactIfNeeded(context, route))
+                .assertNext(history -> {
+                    assertThat(history).hasSize(1);
+                    assertThat(((UserMessage) history.getFirst()).singleText()).isEqualTo("之前正常的提问");
+                })
+                .verifyComplete();
+    }
+
+    @Test
     void loadsSummaryAndOnlyMessagesAfterTheBoundaryBelowThreshold() {
         var session = session();
         var model = model(128_000);
@@ -372,6 +402,17 @@ class AgentContextsTest {
         message.setUsageJson("{}");
         message.setCreatedAt(OffsetDateTime.now());
         return message;
+    }
+
+    private static AgentRunEntity run(
+            UUID sessionId, UUID runId, String errorCode, String errorMessage) {
+        var run = new AgentRunEntity();
+        run.setId(runId);
+        run.setSessionId(sessionId);
+        run.setStatus("failed");
+        run.setErrorCode(errorCode);
+        run.setErrorMessage(errorMessage);
+        return run;
     }
 
     private static AiModel model(int contextWindow) {
