@@ -56,6 +56,7 @@ public class TemplateRepository {
                SET status = :status,
                    visibility = :visibility,
                    published_at = CAST(:publishedAt AS timestamptz),
+                   metadata_jsonb = COALESCE(metadata_jsonb, '{}'::jsonb) - 'reviewNote',
                    updated_at = :updatedAt
              WHERE id = :id
             RETURNING id, owner_id, workspace_id, name, title, description, media_type, category_key,
@@ -175,7 +176,8 @@ public class TemplateRepository {
                    tags_jsonb = CAST(:tags AS jsonb),
                    updated_at = :updatedAt
              WHERE id = :id
-               AND status NOT IN (:publishedStatus, :approvedStatus, :archivedStatus)
+               AND (status NOT IN (:publishedStatus, :approvedStatus, :archivedStatus)
+                    OR (status = :publishedStatus AND visibility = :privateVisibility))
             RETURNING id, owner_id, workspace_id, name, title, description, media_type, category_key,
                 prompt, settings_jsonb::text AS settings_json,
                 parameter_schema_jsonb::text AS parameter_schema_json, cover_asset_id,
@@ -197,7 +199,8 @@ public class TemplateRepository {
              WHERE id = :id
                AND owner_id = :ownerId
                AND workspace_id = :workspaceId
-               AND status IN (:draftStatus, :rejectedStatus)
+               AND (status IN (:draftStatus, :rejectedStatus)
+                    OR (status = :publishedStatus AND visibility = :privateVisibility))
             RETURNING id, owner_id, workspace_id, name, title, description, media_type, category_key,
                 prompt, settings_jsonb::text AS settings_json,
                 parameter_schema_jsonb::text AS parameter_schema_json, cover_asset_id,
@@ -380,7 +383,8 @@ public class TemplateRepository {
         spec = spec.bind("tags", CreationRows.jsonList(template.tags()))
                 .bind("publishedStatus", CreationValues.CONTENT_STATUS_PUBLISHED)
                 .bind("approvedStatus", CreationValues.CONTENT_STATUS_APPROVED)
-                .bind("archivedStatus", CreationValues.CONTENT_STATUS_ARCHIVED);
+                .bind("archivedStatus", CreationValues.CONTENT_STATUS_ARCHIVED)
+                .bind("privateVisibility", CreationValues.VISIBILITY_PRIVATE);
         return spec.bind("updatedAt", CreationRows.offset(updatedAt))
                 .map((row, metadata) -> map(row))
                 .one();
@@ -398,7 +402,9 @@ public class TemplateRepository {
                 .bind("settings", CreationRows.jsonObject(template.settings()))
                 .bind("tags", CreationRows.jsonList(template.tags()))
                 .bind("draftStatus", CreationValues.CONTENT_STATUS_DRAFT)
-                .bind("rejectedStatus", CreationValues.CONTENT_STATUS_REJECTED);
+                .bind("rejectedStatus", CreationValues.CONTENT_STATUS_REJECTED)
+                .bind("publishedStatus", CreationValues.CONTENT_STATUS_PUBLISHED)
+                .bind("privateVisibility", CreationValues.VISIBILITY_PRIVATE);
         spec = bindNullable(spec, "description", template.description(), String.class);
         spec = bindNullable(spec, "categoryKey", template.categoryKey(), String.class);
         spec = bindNullable(spec, "coverAssetId", template.coverAssetId(), UUID.class);

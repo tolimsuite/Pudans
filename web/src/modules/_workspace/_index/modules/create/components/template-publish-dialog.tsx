@@ -1,5 +1,7 @@
 "use client";
 
+import { useState } from "react";
+
 import Image from "next/image";
 import { useRouter } from "next/navigation";
 
@@ -12,10 +14,12 @@ import { useMessagePrompt } from "@/hooks/ui/use-message-prompt";
 import { useEffectiveUserRole } from "@/hooks/utils/use-effective-user-role";
 import { consoleErrorMessage } from "@/modules/_workspace/_console/composables/_errors";
 import { ExploreCategoryField } from "@/modules/_workspace/_console/modules/dans/creation-content/components/explore-category-field";
+import { useWorkspaceAssetUrl } from "@/modules/_workspace/_index/modules/assets/composables/_asset-url";
 import { exploreKindLabel } from "@/modules/_workspace/_index/modules/explore/composables/_explore";
 
 import { CREATE_CATEGORY_QUERY_KEY, CREATE_TEMPLATES_QUERY_ROOT } from "../composables/_create";
 import { type PublishTemplateInput, listPublicCategories, publishTemplate } from "../composables/_public-content";
+import { resolveTemplatePublishPreview } from "../composables/_template-publish-preview";
 import styles from "../styles/create-view.module.css";
 
 const AI_CATALOG_MENU_GROUP = "dans";
@@ -24,12 +28,16 @@ const AI_CATALOG_MENU_KEY = "ai-catalog";
 
 const PROMPT_SUMMARY_MAX_LENGTH = 120;
 
+const TEMPLATE_PUBLISH_VIDEO_PREVIEW_SEEK_SECONDS = 0.1;
+
 export type TemplatePublishSource = {
     generationTaskId: string;
     mediaType?: string;
     model?: string;
+    previewVideoUrl?: string;
     prompt?: string;
     resultAssetId: string;
+    resultStorageFileId?: string;
     thumbnailUrl?: string;
     title?: string;
 };
@@ -52,6 +60,20 @@ export function TemplatePublishDialog({ onClose, source }: TemplatePublishDialog
     const router = useRouter();
     const queryClient = useQueryClient();
     const [form] = Form.useForm();
+    const [failedVideoSrc, setFailedVideoSrc] = useState<string | null>(null);
+    const videoStorageFileId =
+        source.mediaType?.trim().toLowerCase() === "video" &&
+        !source.thumbnailUrl?.trim() &&
+        !source.previewVideoUrl?.trim()
+            ? source.resultStorageFileId?.trim()
+            : undefined;
+    const videoUrlQuery = useWorkspaceAssetUrl(videoStorageFileId);
+    const preview = resolveTemplatePublishPreview({
+        mediaType: source.mediaType,
+        previewVideoUrl: source.previewVideoUrl?.trim() || videoUrlQuery.data?.trim(),
+        thumbnailUrl: source.thumbnailUrl,
+    });
+    const videoPreviewFailed = preview?.kind === "video" && failedVideoSrc === preview.src;
     const { ready: roleReady, userRole } = useEffectiveUserRole();
     const isAdmin = roleReady && userRole === "admin";
     const visibility = Form.useWatch("visibility", form) as TemplatePublishForm["visibility"];
@@ -175,14 +197,34 @@ export function TemplatePublishDialog({ onClose, source }: TemplatePublishDialog
                 >
                     <div className="flex flex-col gap-3 sm:flex-row sm:items-start">
                         <div className="relative h-28 w-full shrink-0 overflow-hidden rounded-md bg-[var(--td-bg-color-container)] sm:h-20 sm:w-28">
-                            {source.thumbnailUrl ? (
+                            {preview?.kind === "image" ? (
                                 <Image
                                     alt={`${sourceTitle} 封面`}
                                     className="object-cover"
                                     fill
                                     sizes="112px"
-                                    src={source.thumbnailUrl}
+                                    src={preview.src}
                                     unoptimized
+                                />
+                            ) : preview?.kind === "video" && !videoPreviewFailed ? (
+                                <video
+                                    aria-label={`${sourceTitle} 视频预览`}
+                                    className="absolute inset-0 h-full w-full object-cover"
+                                    muted
+                                    onError={() => setFailedVideoSrc(preview.src)}
+                                    onLoadedMetadata={(event) => {
+                                        const duration = event.currentTarget.duration;
+
+                                        if (Number.isFinite(duration)) {
+                                            event.currentTarget.currentTime = Math.min(
+                                                TEMPLATE_PUBLISH_VIDEO_PREVIEW_SEEK_SECONDS,
+                                                duration,
+                                            );
+                                        }
+                                    }}
+                                    playsInline
+                                    preload="metadata"
+                                    src={`${preview.src}#t=${TEMPLATE_PUBLISH_VIDEO_PREVIEW_SEEK_SECONDS}`}
                                 />
                             ) : (
                                 <span className="flex h-full items-center justify-center text-xs text-[var(--td-text-color-placeholder)]">
