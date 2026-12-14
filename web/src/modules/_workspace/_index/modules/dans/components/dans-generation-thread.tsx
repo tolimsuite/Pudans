@@ -6,6 +6,8 @@ import type { GenerationTaskSummary } from "@pudans-dev/api-client";
 import { useQuery } from "@tanstack/react-query";
 import { CircleCheck, ExternalLink, LoaderCircle, Sparkles } from "lucide-react";
 
+import { useGenerationSensitiveNotice } from "@/modules/_workspace/_console/modules/dans/creation-tasks/composables/_task-notice";
+import { generationTaskErrorMessage } from "@/modules/_workspace/_console/modules/dans/creation-tasks/composables/_task-status";
 import { indexGenerationHref } from "@/routes/(_workspace)/(_index)/paths";
 
 import { ChatInputFeatureIcon } from "../../../components/ai-chat-composer/chat-input-feature-icon";
@@ -62,10 +64,17 @@ function DansGenerationTurnItem({ turn }: { turn: DansGenerationTurn }) {
         refetchInterval: (query) => (isActiveGenerationTask(query.state.data?.task ?? {}) ? 2500 : false),
     });
     const task = statusQuery.data?.task;
+    const attempts = statusQuery.data?.attempts;
     const status = task?.status ?? "queued";
     const active = task ? isActiveGenerationTask(task) : true;
     const succeeded = status === "succeeded" && Boolean(task?.id);
-    const error = task?.errorMessage ?? (statusQuery.isError ? "任务状态加载失败，请稍后重试。" : null);
+    const error = statusQuery.isError
+        ? "任务状态加载失败，请稍后重试。"
+        : task && (task.errorCode || task.errorMessage || status === "failed")
+          ? generationTaskErrorMessage(task.errorCode, task.errorMessage, attempts)
+          : null;
+
+    useGenerationSensitiveNotice(task ? [{ ...task, attempts }] : []);
 
     return (
         <article className={styles.turn} data-result-kind={turn.capsule.kind} key={turn.id}>

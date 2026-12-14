@@ -15,12 +15,16 @@
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "test:agent-run": "node --experimental-strip-types --test src/modules/_workspace/_index/composables/_conversation-run.test.ts",
+    "test:failed-tasks": "node --experimental-strip-types --test src/modules/_workspace/_console/modules/dans/creation-failed-tasks/composables/_failed-tasks.test.ts",
+    "test:prompt-risk": "node --experimental-strip-types --test src/modules/_workspace/_index/composables/_prompt-risk.test.ts",
+    "test:template-publish-preview": "node --experimental-strip-types --test src/modules/_workspace/_index/modules/create/composables/_template-publish-preview.test.ts",
+    "test:task-status": "node --experimental-strip-types --test src/modules/_workspace/_console/modules/dans/creation-tasks/composables/_task-status.test.ts",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "pretypecheck": "npm run build:api-client",
     "typecheck": "next typegen && tsc --noEmit",
     "knip": "knip",
-    "check": "npm run test:agent-run && npm run lint && npm run typecheck && npm run knip && npm run format:check"
+    "check": "npm run test:agent-run && npm run test:failed-tasks && npm run test:prompt-risk && npm run test:template-publish-preview && npm run test:task-status && npm run lint && npm run typecheck && npm run knip && npm run format:check"
   },
   "dependencies": {
     "@ai-sdk/react": "4.0.181",
