@@ -761,6 +761,24 @@ CREATE INDEX IF NOT EXISTS idx_generation_tasks_run
 CREATE INDEX IF NOT EXISTS idx_generation_tasks_parent
     ON generation_tasks (parent_task_id) WHERE parent_task_id IS NOT NULL;
 @
+CREATE TABLE IF NOT EXISTS generation_task_notes (
+    task_id UUID NOT NULL PRIMARY KEY REFERENCES generation_tasks (id) ON DELETE CASCADE,
+    note TEXT NOT NULL,
+    updated_by VARCHAR(255) NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL,
+    CHECK (btrim(note) <> ''),
+    CHECK (btrim(updated_by) <> '')
+);
+@
+CREATE TABLE IF NOT EXISTS generation_error_notes (
+    error_code VARCHAR(128) NOT NULL PRIMARY KEY,
+    note TEXT NOT NULL,
+    updated_by VARCHAR(255) NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL,
+    CHECK (btrim(note) <> ''),
+    CHECK (btrim(updated_by) <> '')
+);
+@
 CREATE TABLE IF NOT EXISTS generation_attempts (
     id UUID NOT NULL PRIMARY KEY,
     task_id UUID NOT NULL REFERENCES generation_tasks (id) ON DELETE CASCADE,

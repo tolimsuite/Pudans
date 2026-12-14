@@ -142,6 +142,7 @@ rules:
       - "api.pudans.tolim.cn"
     resources:
       - "generationtasks/all"
+      - "generationtasks/failed"
     verbs:
       - "get"
       - "list"

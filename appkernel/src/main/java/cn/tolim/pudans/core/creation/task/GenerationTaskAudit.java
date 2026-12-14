@@ -65,7 +65,36 @@ public class GenerationTaskAudit {
 
     // 后台供应商失败没有请求上下文，使用任务自身作为追踪来源。
     public void providerFailure(GenerationTask task, String errorCode) {
-        var record = auditLog.newRecord(task.id().toString(), task.ownerId(), "GENERATION_TASK_PROVIDER_FAILURE");
+        providerFailure(task, null, null, errorCode, task.providerRequestSent());
+    }
+
+    // 供应商尝试失败保留最小排查字段，不记录提示词正文。
+    public void providerFailure(
+            GenerationTask task,
+            GenerationTask.Attempt attempt,
+            String provider,
+            String errorCode,
+            boolean providerRequestSent) {
+        var extra = new LinkedHashMap<String, Object>();
+        extra.put("provider", provider);
+        extra.put("providerRequestSent", providerRequestSent);
+        if (attempt != null) {
+            extra.put("attemptNo", attempt.attemptNo());
+            extra.put("providerRequestId", attempt.providerRequestId());
+            extra.put("providerTaskId", attempt.providerTaskId());
+        }
+        failure(task, errorCode, "GENERATION_TASK_PROVIDER_FAILURE", extra);
+    }
+
+    // 输入素材或本地存储配置失败与供应商故障分开记录。
+    public void localFailure(GenerationTask task, String errorCode) {
+        failure(task, errorCode, "GENERATION_TASK_LOCAL_FAILURE", Map.of());
+    }
+
+    // 两类失败复用同一审计结构，只通过操作名区分来源。
+    private void failure(
+            GenerationTask task, String errorCode, String operation, Map<String, Object> extra) {
+        var record = auditLog.newRecord(task.id().toString(), task.ownerId(), operation);
         record.setResourceType("GenerationTask");
         record.setResourceName(task.id().toString());
         record.setResult("FAILURE");
@@ -73,6 +102,7 @@ public class GenerationTaskAudit {
         context.put("taskId", task.id());
         context.put("modelId", task.modelId());
         context.put("errorCode", errorCode);
+        context.putAll(extra);
         record.setContext(context);
         auditLog.record(record);
     }

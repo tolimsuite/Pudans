@@ -6,16 +6,22 @@ import static org.springdoc.core.fn.builders.requestbody.Builder.requestBodyBuil
 import static org.springdoc.core.fn.builders.schema.Builder.schemaBuilder;
 
 import cn.tolim.pudans.contract.creation.dto.GenerationTaskEvent;
+import cn.tolim.pudans.contract.creation.dto.GenerationTaskFailurePage;
+import cn.tolim.pudans.contract.creation.dto.GenerationTaskFailureSummary;
+import cn.tolim.pudans.contract.creation.dto.GenerationTaskNoteRequest;
 import cn.tolim.pudans.contract.creation.dto.GenerationTaskPage;
 import cn.tolim.pudans.contract.creation.dto.GenerationTaskQuote;
 import cn.tolim.pudans.contract.creation.dto.GenerationTaskResultView;
 import cn.tolim.pudans.contract.creation.dto.GenerationTaskStartRequest;
 import cn.tolim.pudans.contract.creation.dto.GenerationTaskStatusView;
 import cn.tolim.pudans.contract.creation.dto.GenerationTaskSummary;
+import cn.tolim.pudans.contract.creation.dto.PromptRiskCheckRequest;
+import cn.tolim.pudans.contract.creation.dto.PromptRiskCheckResponse;
 import cn.tolim.pudans.core.creation.task.AiEventStreams;
 import cn.tolim.pudans.core.creation.task.GenerationTaskAudit;
 import cn.tolim.pudans.core.creation.task.GenerationTaskEvents;
 import cn.tolim.pudans.core.creation.task.GenerationTasks;
+import cn.tolim.pudans.core.creation.task.PromptRiskChecker;
 import cn.tolim.pudans.core.rbac.BuiltinEntities;
 import cn.tolim.pudans.extension.contract.endpoint.CustomEndpoint;
 import cn.tolim.pudans.infra.exception.ApiException;
@@ -44,6 +50,7 @@ import org.springframework.web.reactive.function.server.ServerRequest;
 import org.springframework.web.reactive.function.server.ServerResponse;
 import org.springframework.web.server.ServerWebInputException;
 import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
 
 @Component
 @RequiredArgsConstructor
@@ -66,6 +73,8 @@ public class GenerationTaskEndpoint implements CustomEndpoint {
     private final ReactiveRequestIdentity identity;
 
     private final GenerationTaskAudit audits;
+
+    private final PromptRiskChecker promptRiskChecker;
 
     // 注册任务启动、列表、状态、事件、结果、取消和重试路由。
     @Override
@@ -91,6 +100,16 @@ public class GenerationTaskEndpoint implements CustomEndpoint {
                                         .mediaType(MediaType.APPLICATION_JSON_VALUE)
                                         .schema(schemaBuilder().implementation(GenerationTaskStartRequest.class))))
                         .response(responseBuilder().implementation(GenerationTaskQuote.class)))
+                .POST("/generationtasks/-/prompt-check", this::promptCheck, builder -> builder
+                        .operationId("checkGenerationPromptRisk")
+                        .description("Check a generation prompt locally for advisory official-API risk hints without creating a task, reserving quota or calling a provider.")
+                        .tag(TAG)
+                        .requestBody(requestBodyBuilder()
+                                .required(true)
+                                .content(contentBuilder()
+                                        .mediaType(MediaType.APPLICATION_JSON_VALUE)
+                                        .schema(schemaBuilder().implementation(PromptRiskCheckRequest.class))))
+                        .response(responseBuilder().implementation(PromptRiskCheckResponse.class)))
                 .GET("/generationtasks/-/mine", this::mine, builder -> builder
                         .operationId("listGenerationTasks")
                         .description("List generation tasks owned by the current user and workspace.")
@@ -101,6 +120,11 @@ public class GenerationTaskEndpoint implements CustomEndpoint {
                         .description("List generation tasks across the platform for administration.")
                         .tag(TAG)
                         .response(responseBuilder().implementation(GenerationTaskPage.class)))
+                .GET("/generationtasks/-/failed", this::failed, builder -> builder
+                        .operationId("listFailedGenerationTasks")
+                        .description("List failed or cancelled generation tasks across the platform for troubleshooting.")
+                        .tag(TAG)
+                        .response(responseBuilder().implementation(GenerationTaskFailurePage.class)))
                 .GET("/generationtasks/-/results", this::results, builder -> builder
                         .operationId("listGenerationTaskResults")
                         .description("Get archived results for up to 50 owned generation tasks.")
@@ -133,6 +157,16 @@ public class GenerationTaskEndpoint implements CustomEndpoint {
                         .description("Force cancel any queued or provider-running generation task as an administrator.")
                         .tag(TAG)
                         .response(responseBuilder().implementation(GenerationTaskSummary.class)))
+                .PUT("/generationtasks/{name}/note", this::note, builder -> builder
+                        .operationId("updateGenerationTaskNote")
+                        .description("Add, update or clear a failed task troubleshooting note, optionally sharing it with every task that has the same error code.")
+                        .tag(TAG)
+                        .requestBody(requestBodyBuilder()
+                                .required(true)
+                                .content(contentBuilder()
+                                        .mediaType(MediaType.APPLICATION_JSON_VALUE)
+                                        .schema(schemaBuilder().implementation(GenerationTaskNoteRequest.class))))
+                        .response(responseBuilder().implementation(GenerationTaskFailureSummary.class)))
                 .POST("/generationtasks/{name}/-/retry", this::retry, builder -> builder
                         .operationId("retryGenerationTask")
                         .description("Safely retry a failed generation task after provider reconciliation.")
@@ -196,6 +230,16 @@ public class GenerationTaskEndpoint implements CustomEndpoint {
                 .flatMap(view -> ServerResponse.ok().bodyValue(view));
     }
 
+    // 预检只运行本地规则，不接触任务状态、额度或供应商。
+    private Mono<ServerResponse> promptCheck(ServerRequest request) {
+        return request
+                .bodyToMono(PromptRiskCheckRequest.class)
+                .switchIfEmpty(Mono.error(new ServerWebInputException("请求体不能为空。")))
+                .flatMap(body -> Mono.fromCallable(() -> promptRiskChecker.check(body))
+                        .subscribeOn(Schedulers.parallel()))
+                .flatMap(view -> ServerResponse.ok().bodyValue(view));
+    }
+
     private Mono<ServerResponse> mine(ServerRequest request) {
         return Mono.defer(() -> {
             var sessionId = sessionId(request);
@@ -211,6 +255,12 @@ public class GenerationTaskEndpoint implements CustomEndpoint {
     private Mono<ServerResponse> all(ServerRequest request) {
         return Mono.defer(() -> tasks
                 .listAll(before(request), limit(request))
+                .flatMap(page -> ServerResponse.ok().bodyValue(page)));
+    }
+
+    private Mono<ServerResponse> failed(ServerRequest request) {
+        return Mono.defer(() -> tasks
+                .listFailed(before(request), limit(request))
                 .flatMap(page -> ServerResponse.ok().bodyValue(page)));
     }
 
@@ -350,6 +400,39 @@ public class GenerationTaskEndpoint implements CustomEndpoint {
                                     true,
                                     Map.of())
                             .thenReturn(task))
+                    .flatMap(task -> ServerResponse.ok().bodyValue(task));
+        });
+    }
+
+    private Mono<ServerResponse> note(ServerRequest request) {
+        return Mono.defer(() -> {
+            var taskId = uuidPath(request);
+            return request
+                    .bodyToMono(GenerationTaskNoteRequest.class)
+                    .switchIfEmpty(Mono.error(new ServerWebInputException("请求体不能为空。")))
+                    .flatMap(body -> identity
+                            .resolve(request)
+                            .flatMap(actor -> tasks.updateNote(
+                                    taskId, body.note(), actor.ownerId(), body.applyToSameError()))
+                            .flatMap(task -> {
+                                var auditContext = new LinkedHashMap<String, Object>();
+                                auditContext.put("applyToSameError", body.applyToSameError());
+                                auditContext.put(
+                                        "errorCode",
+                                        task.task().errorCode() == null ? "" : task.task().errorCode());
+                                auditContext.put("notePresent", task.adminNote() != null);
+                                auditContext.put(
+                                        "adminNoteSource",
+                                        task.adminNoteSource() == null ? "none" : task.adminNoteSource());
+                                return audits
+                                        .record(
+                                                request.exchange(),
+                                                "UPDATE_GENERATION_TASK_NOTE",
+                                                task.task(),
+                                                true,
+                                                auditContext)
+                                        .thenReturn(task);
+                            }))
                     .flatMap(task -> ServerResponse.ok().bodyValue(task));
         });
     }

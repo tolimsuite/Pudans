@@ -468,6 +468,37 @@ class CreationRepositorySqlTest {
     }
 
     @Test
+    void generationTaskFailedListIncludesFailedAndCancelled() {
+        var repository = new GenerationTaskStore(databaseClient);
+
+        assertSql(
+                () -> repository.listFailed(null, 21),
+                "status IN (:status0,:status1)");
+        verify(lastSpec).bind("status0", "failed");
+        verify(lastSpec).bind("status1", "cancelled");
+    }
+
+    @Test
+    void generationErrorNotesUseErrorCodeAsTheSharedKey() {
+        var repository = new GenerationTaskStore(databaseClient);
+
+        assertSql(
+                () -> repository.findErrorNotesByErrorCodes(List.of("generation-x")),
+                "FROM generation_error_notes",
+                "error_code IN (:errorCodes)");
+        assertSql(
+                () -> repository.upsertErrorNote("generation-x", "排查建议", "admin", NOW),
+                "INSERT INTO generation_error_notes",
+                "ON CONFLICT (error_code) DO UPDATE",
+                "RETURNING",
+                "error_code, note, updated_by, updated_at");
+        assertSql(
+                () -> repository.deleteErrorNote("generation-x"),
+                "DELETE FROM generation_error_notes WHERE error_code = :errorCode");
+        verify(lastSpec).bind("errorCode", "generation-x");
+    }
+
+    @Test
     void activityWorksRequireApprovedSubmissionsAndPublishedPublicWorks() {
         var repository = new WorkRepository(databaseClient);
         var activityId = UUID.randomUUID();
@@ -671,6 +702,26 @@ class CreationRepositorySqlTest {
     }
 
     @Test
+    void templateStatusTransitionClearsTheReviewNote() {
+        var repository = new TemplateRepository(databaseClient);
+
+        assertSql(
+                () -> repository.updateStatus(
+                        UUID.randomUUID(),
+                        CreationValues.CONTENT_STATUS_SUBMITTED,
+                        CreationValues.VISIBILITY_PRIVATE,
+                        null,
+                        NOW),
+                "UPDATE creation_templates",
+                "SET status = :status",
+                "visibility = :visibility",
+                "metadata_jsonb = COALESCE(metadata_jsonb, '{}'::jsonb) - 'reviewNote'",
+                "WHERE id = :id");
+        verify(lastSpec).bind("status", CreationValues.CONTENT_STATUS_SUBMITTED);
+        verify(lastSpec).bind("visibility", CreationValues.VISIBILITY_PRIVATE);
+    }
+
+    @Test
     void ownerTemplateUpdateRequiresOwnerWorkspaceAndEditableStatus() {
         var repository = new TemplateRepository(databaseClient);
         var template = template();
@@ -692,7 +743,8 @@ class CreationRepositorySqlTest {
                         "WHERE id = :id",
                         "owner_id = :ownerId",
                         "workspace_id = :workspaceId",
-                        "status IN (:draftStatus, :rejectedStatus)",
+                        "AND (status IN (:draftStatus, :rejectedStatus)",
+                        "OR (status = :publishedStatus AND visibility = :privateVisibility))",
                         "updated_at = :updatedAt");
         assertThat(update).doesNotContain("media_type = :mediaType");
         assertThat(update).doesNotContain("parameter_schema_jsonb =");
@@ -700,6 +752,26 @@ class CreationRepositorySqlTest {
         verify(lastSpec).bind("workspaceId", IDENTITY.workspaceId());
         verify(lastSpec).bind("draftStatus", CreationValues.CONTENT_STATUS_DRAFT);
         verify(lastSpec).bind("rejectedStatus", CreationValues.CONTENT_STATUS_REJECTED);
+        verify(lastSpec).bind("publishedStatus", CreationValues.CONTENT_STATUS_PUBLISHED);
+        verify(lastSpec).bind("privateVisibility", CreationValues.VISIBILITY_PRIVATE);
+    }
+
+    @Test
+    void administrativeTemplateUpdateAllowsOnlyPrivatelyPublishedTemplates() {
+        var repository = new TemplateRepository(databaseClient);
+
+        assertSql(
+                () -> repository.updateContent(template(), NOW),
+                "UPDATE creation_templates",
+                "SET title = :title",
+                "WHERE id = :id",
+                "AND (status NOT IN (:publishedStatus, :approvedStatus, :archivedStatus)",
+                "OR (status = :publishedStatus AND visibility = :privateVisibility))",
+                "RETURNING id");
+        verify(lastSpec).bind("publishedStatus", CreationValues.CONTENT_STATUS_PUBLISHED);
+        verify(lastSpec).bind("approvedStatus", CreationValues.CONTENT_STATUS_APPROVED);
+        verify(lastSpec).bind("archivedStatus", CreationValues.CONTENT_STATUS_ARCHIVED);
+        verify(lastSpec).bind("privateVisibility", CreationValues.VISIBILITY_PRIVATE);
     }
 
     @Test

@@ -13,15 +13,21 @@ import static org.mockito.Mockito.when;
 import cn.tolim.pudans.contract.creation.GenerationTask;
 import cn.tolim.pudans.contract.creation.dto.GenerationTaskAttemptView;
 import cn.tolim.pudans.contract.creation.dto.GenerationTaskEvent;
+import cn.tolim.pudans.contract.creation.dto.GenerationTaskFailurePage;
+import cn.tolim.pudans.contract.creation.dto.GenerationTaskFailureSummary;
+import cn.tolim.pudans.contract.creation.dto.GenerationTaskNoteRequest;
 import cn.tolim.pudans.contract.creation.dto.GenerationTaskPage;
 import cn.tolim.pudans.contract.creation.dto.GenerationTaskQuote;
 import cn.tolim.pudans.contract.creation.dto.GenerationTaskResultView;
 import cn.tolim.pudans.contract.creation.dto.GenerationTaskStartRequest;
 import cn.tolim.pudans.contract.creation.dto.GenerationTaskStatusView;
 import cn.tolim.pudans.contract.creation.dto.GenerationTaskSummary;
+import cn.tolim.pudans.contract.creation.dto.PromptRiskCheckRequest;
+import cn.tolim.pudans.contract.creation.dto.PromptRiskCheckResponse;
 import cn.tolim.pudans.core.creation.task.GenerationTaskAudit;
 import cn.tolim.pudans.core.creation.task.GenerationTaskEvents;
 import cn.tolim.pudans.core.creation.task.GenerationTasks;
+import cn.tolim.pudans.core.creation.task.PromptRiskChecker;
 import cn.tolim.pudans.core.rbac.BuiltinEntities;
 import cn.tolim.pudans.infra.exception.ApiException;
 import cn.tolim.pudans.infra.utils.ReactiveRequestIdentity;
@@ -67,11 +73,14 @@ class GenerationTaskEndpointTest {
     @Mock
     GenerationTaskAudit audits;
 
+    @Mock
+    PromptRiskChecker promptRiskChecker;
+
     private WebTestClient client;
 
     @BeforeEach
     void setUp() {
-        var endpoint = new GenerationTaskEndpoint(tasks, events, identity, audits);
+        var endpoint = new GenerationTaskEndpoint(tasks, events, identity, audits, promptRiskChecker);
         client = WebTestClient.bindToRouterFunction(endpoint.endpoint()).build();
     }
 
@@ -91,6 +100,147 @@ class GenerationTaskEndpointTest {
                 .isEqualTo(TASK_ID.toString());
 
         verify(tasks).listAll(isNull(), eq(20));
+    }
+
+    @Test
+    void listsFailedTasksForTroubleshooting() {
+        var summary = summary(GenerationTask.Status.FAILED);
+        var failure = new GenerationTaskFailureSummary(summary, "供应商持续限流", "admin", NOW, "error-code");
+        when(tasks.listFailed(isNull(), eq(20)))
+                .thenReturn(Mono.just(new GenerationTaskFailurePage(List.of(failure), null)));
+
+        client.get()
+                .uri("/generationtasks/-/failed?limit=20")
+                .exchange()
+                .expectStatus()
+                .isOk()
+                .expectBody()
+                .jsonPath("$.items[0].task.id")
+                .isEqualTo(TASK_ID.toString())
+                .jsonPath("$.items[0].task.status")
+                .isEqualTo("failed")
+                .jsonPath("$.items[0].adminNote")
+                .isEqualTo("供应商持续限流")
+                .jsonPath("$.items[0].adminNoteSource")
+                .isEqualTo("error-code");
+
+        verify(tasks).listFailed(isNull(), eq(20));
+    }
+
+    @Test
+    void updatesAFailedTaskNoteAndRecordsTheAdministrativeAction() {
+        var summary = summary(GenerationTask.Status.FAILED);
+        var failure = new GenerationTaskFailureSummary(
+                summary, "复核供应商返回值", ALICE.ownerId(), NOW, "task");
+        when(identity.resolve(any())).thenReturn(Mono.just(ALICE));
+        when(tasks.updateNote(TASK_ID, "复核供应商返回值", ALICE.ownerId(), false))
+                .thenReturn(Mono.just(failure));
+        when(audits.record(
+                        any(), eq("UPDATE_GENERATION_TASK_NOTE"), eq(summary), eq(true), anyMap()))
+                .thenReturn(Mono.empty());
+
+        client.put()
+                .uri("/generationtasks/{name}/note", TASK_ID)
+                .contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(new GenerationTaskNoteRequest("复核供应商返回值", false))
+                .exchange()
+                .expectStatus()
+                .isOk()
+                .expectBody()
+                .jsonPath("$.adminNote")
+                .isEqualTo("复核供应商返回值")
+                .jsonPath("$.adminNoteUpdatedBy")
+                .isEqualTo(ALICE.ownerId());
+
+        var extra = ArgumentCaptor.forClass(Map.class);
+        verify(audits).record(
+                any(),
+                eq("UPDATE_GENERATION_TASK_NOTE"),
+                eq(summary),
+                eq(true),
+                extra.capture());
+        assertThat(extra.getValue()).containsEntry("notePresent", true);
+        assertThat(extra.getValue())
+                .containsEntry("applyToSameError", false)
+                .containsEntry("errorCode", "provider-failed")
+                .containsEntry("adminNoteSource", "task");
+    }
+
+    @Test
+    void updatesTheSharedErrorCodeNoteAndRecordsTheEffectiveSource() {
+        var summary = summary(GenerationTask.Status.FAILED);
+        var failure = new GenerationTaskFailureSummary(
+                summary, "检查存储策略", ALICE.ownerId(), NOW, "error-code");
+        when(identity.resolve(any())).thenReturn(Mono.just(ALICE));
+        when(tasks.updateNote(TASK_ID, "检查存储策略", ALICE.ownerId(), true))
+                .thenReturn(Mono.just(failure));
+        when(audits.record(
+                        any(), eq("UPDATE_GENERATION_TASK_NOTE"), eq(summary), eq(true), anyMap()))
+                .thenReturn(Mono.empty());
+
+        client.put()
+                .uri("/generationtasks/{name}/note", TASK_ID)
+                .contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(new GenerationTaskNoteRequest("检查存储策略", true))
+                .exchange()
+                .expectStatus()
+                .isOk()
+                .expectBody()
+                .jsonPath("$.adminNote")
+                .isEqualTo("检查存储策略")
+                .jsonPath("$.adminNoteSource")
+                .isEqualTo("error-code");
+
+        var extra = ArgumentCaptor.forClass(Map.class);
+        verify(audits).record(
+                any(),
+                eq("UPDATE_GENERATION_TASK_NOTE"),
+                eq(summary),
+                eq(true),
+                extra.capture());
+        assertThat(extra.getValue())
+                .containsEntry("applyToSameError", true)
+                .containsEntry("errorCode", "provider-failed")
+                .containsEntry("notePresent", true)
+                .containsEntry("adminNoteSource", "error-code");
+    }
+
+    @Test
+    void defaultsApplyToSameErrorToFalseForLegacyNoteRequests() {
+        var summary = summary(GenerationTask.Status.FAILED);
+        var failure = new GenerationTaskFailureSummary(
+                summary, "旧客户端备注", ALICE.ownerId(), NOW, "task");
+        when(identity.resolve(any())).thenReturn(Mono.just(ALICE));
+        when(tasks.updateNote(TASK_ID, "旧客户端备注", ALICE.ownerId(), false))
+                .thenReturn(Mono.just(failure));
+        when(audits.record(
+                        any(), eq("UPDATE_GENERATION_TASK_NOTE"), eq(summary), eq(true), anyMap()))
+                .thenReturn(Mono.empty());
+
+        client.put()
+                .uri("/generationtasks/{name}/note", TASK_ID)
+                .contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(Map.of("note", "旧客户端备注"))
+                .exchange()
+                .expectStatus()
+                .isOk()
+                .expectBody()
+                .jsonPath("$.adminNoteSource")
+                .isEqualTo("task");
+
+        verify(tasks).updateNote(TASK_ID, "旧客户端备注", ALICE.ownerId(), false);
+    }
+
+    @Test
+    void rejectsAnEmptyNoteBodyBeforeResolvingTheIdentity() {
+        client.put()
+                .uri("/generationtasks/{name}/note", TASK_ID)
+                .contentType(MediaType.APPLICATION_JSON)
+                .exchange()
+                .expectStatus()
+                .isBadRequest();
+
+        verifyNoInteractions(identity, tasks, audits);
     }
 
     @Test
@@ -277,6 +427,56 @@ class GenerationTaskEndpointTest {
                 .isBadRequest();
 
         verifyNoInteractions(identity, tasks, audits);
+    }
+
+    @Test
+    void checksPromptRiskWithoutCreatingATaskOrReservingQuota() {
+        var response = new PromptRiskCheckResponse(
+                PromptRiskCheckResponse.Decision.WARNING,
+                List.of("sexual"),
+                List.of(new PromptRiskCheckResponse.Span("sexual", "sexual-explicit", 0, 2, "全裸")),
+                List.of("命中「露骨性内容、裸露、性暗示」风险类别"),
+                List.of("使用合规、非露骨的服饰、姿态与场景描述。"),
+                "prompt-hash",
+                UUID.randomUUID(),
+                NOW.plusSeconds(120),
+                "2026.12.14.1");
+        when(promptRiskChecker.check(any(PromptRiskCheckRequest.class))).thenReturn(response);
+
+        client.post()
+                .uri("/generationtasks/-/prompt-check")
+                .contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(new PromptRiskCheckRequest(
+                        "全裸人体写真", "image", "text", MODEL_ID.toString(), "dashscope"))
+                .exchange()
+                .expectStatus()
+                .isOk()
+                .expectBody()
+                .jsonPath("$.decision")
+                .isEqualTo("warning")
+                .jsonPath("$.categories[0]")
+                .isEqualTo("sexual")
+                .jsonPath("$.spans[0].text")
+                .isEqualTo("全裸")
+                .jsonPath("$.promptHash")
+                .isEqualTo("prompt-hash")
+                .jsonPath("$.ruleVersion")
+                .isEqualTo("2026.12.14.1");
+
+        verify(promptRiskChecker).check(any(PromptRiskCheckRequest.class));
+        verifyNoInteractions(identity, tasks, audits);
+    }
+
+    @Test
+    void rejectsAnEmptyPromptCheckBodyWithoutRunningTheChecker() {
+        client.post()
+                .uri("/generationtasks/-/prompt-check")
+                .contentType(MediaType.APPLICATION_JSON)
+                .exchange()
+                .expectStatus()
+                .isBadRequest();
+
+        verifyNoInteractions(identity, tasks, audits, promptRiskChecker);
     }
 
     @Test

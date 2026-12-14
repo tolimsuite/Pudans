@@ -2,6 +2,7 @@ package cn.tolim.pudans.core.creation.task;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -23,6 +24,7 @@ import cn.tolim.pudans.contract.storage.StorageRoute;
 import cn.tolim.pudans.core.creation.content.Voices;
 import cn.tolim.pudans.core.creation.provider.GenerationModelProfile;
 import cn.tolim.pudans.core.creation.provider.MediaGenerationGateway;
+import cn.tolim.pudans.core.creation.provider.ProviderFailureClassifier;
 import cn.tolim.pudans.core.storage.StorageRoutes;
 import cn.tolim.pudans.core.storage.StorageTransfer;
 import cn.tolim.pudans.core.storage.upload.StorageWriteRequest;
@@ -247,8 +249,8 @@ class GenerationTaskPipelineTest {
                         eq(queued.id()),
                         eq(attempt.id()),
                         any(),
-                        eq("ai-provider-request-invalid"),
-                        any(),
+                        eq(ProviderFailureClassifier.INVALID_REQUEST_CODE),
+                        eq(ProviderFailureClassifier.INVALID_REQUEST_MESSAGE),
                         eq(false),
                         isNull()))
                 .thenReturn(Mono.just(failed));
@@ -263,17 +265,64 @@ class GenerationTaskPipelineTest {
                 eq(queued.id()),
                 eq(attempt.id()),
                 any(),
-                eq("ai-provider-request-invalid"),
-                any(),
+                eq(ProviderFailureClassifier.INVALID_REQUEST_CODE),
+                eq(ProviderFailureClassifier.INVALID_REQUEST_MESSAGE),
                 eq(false),
                 isNull());
     }
 
     @Test
-    void recordsProviderRateLimitAsNotSentWithAUserFacingMessage() {
+    void terminatesSensitiveSubmissionOnTheFirstAttempt() {
         var queued = task(GenerationTask.Status.QUEUED, false, null);
         var dispatching = task(queued.id(), GenerationTask.Status.DISPATCHING, false, null);
         var failed = task(queued.id(), GenerationTask.Status.FAILED, false, null);
+        var attempt = attempt(queued.id(), GenerationTask.AttemptStatus.REQUESTING);
+        var route = new GenerationTasks.Route(profile(), gateway);
+
+        when(tasks.find(queued.id())).thenReturn(Mono.just(queued));
+        when(tasks.latestAttempt(queued.id())).thenReturn(Mono.just(Optional.empty()));
+        when(tasks.nextAttemptNumber(queued.id())).thenReturn(Mono.just(1));
+        when(tasks.beginProcessing(eq(queued), any()))
+                .thenReturn(Mono.just(new GenerationTaskStore.Processing(dispatching, attempt)));
+        when(tasks.cancelled(any())).thenReturn(Mono.just(false));
+        when(tasks.routeFor(any(), eq(MODEL_ID))).thenReturn(Mono.just(route));
+        when(tasks.markProviderRequestStarted(queued.id())).thenReturn(Mono.just(dispatching));
+        when(gateway.submit(any())).thenReturn(Mono.error(new MediaGenerationGateway.Failure(
+                "1026", "input new_sensitive", true)));
+        when(tasks.fail(
+                        eq(queued.id()),
+                        eq(attempt.id()),
+                        any(),
+                        eq(ProviderFailureClassifier.SENSITIVE_CODE),
+                        eq(ProviderFailureClassifier.SENSITIVE_MESSAGE),
+                        eq(true),
+                        isNull()))
+                .thenReturn(Mono.just(failed));
+        when(tasks.markSensitivePrompt(failed, "provider-a")).thenReturn(Mono.empty());
+        when(events.publish(any(), anyString(), anyMap())).thenReturn(Mono.empty());
+
+        StepVerifier.create(pipeline.process(queued.id()))
+                .assertNext(result -> assertThat(result.status())
+                        .isEqualTo(GenerationTask.Status.FAILED))
+                .verifyComplete();
+
+        verify(tasks).fail(
+                eq(queued.id()),
+                eq(attempt.id()),
+                any(),
+                eq(ProviderFailureClassifier.SENSITIVE_CODE),
+                eq(ProviderFailureClassifier.SENSITIVE_MESSAGE),
+                eq(true),
+                isNull());
+        verify(tasks, never()).scheduleRetry(any(), any(), anyString(), anyString(), any());
+        verify(tasks).markSensitivePrompt(failed, "provider-a");
+    }
+
+    @Test
+    void schedulesRetryForProviderRateLimit() {
+        var queued = task(GenerationTask.Status.QUEUED, false, null);
+        var dispatching = task(queued.id(), GenerationTask.Status.DISPATCHING, false, null);
+        var retryQueued = task(queued.id(), GenerationTask.Status.RETRY_QUEUED, false, null);
         var attempt = attempt(queued.id(), GenerationTask.AttemptStatus.REQUESTING);
         var route = new GenerationTasks.Route(profile(), gateway);
 
@@ -289,13 +338,95 @@ class GenerationTaskPipelineTest {
                 HttpStatus.BAD_GATEWAY,
                 "ai-provider-request-http-error",
                 "供应商接口返回 HTTP 429。")));
+        when(tasks.scheduleRetry(
+                        eq(queued.id()),
+                        eq(attempt.id()),
+                        eq(MediaGenerationGateway.RATE_LIMITED_CODE),
+                        eq(MediaGenerationGateway.RATE_LIMITED_MESSAGE),
+                        isNull()))
+                .thenReturn(Mono.just(retryQueued));
+        when(events.publish(any(), anyString(), anyMap())).thenReturn(Mono.empty());
+
+        StepVerifier.create(pipeline.process(queued.id()))
+                .assertNext(result -> assertThat(result.status())
+                        .isEqualTo(GenerationTask.Status.RETRY_QUEUED))
+                .verifyComplete();
+
+        verify(tasks).scheduleRetry(
+                eq(queued.id()),
+                eq(attempt.id()),
+                eq(MediaGenerationGateway.RATE_LIMITED_CODE),
+                eq(MediaGenerationGateway.RATE_LIMITED_MESSAGE),
+                isNull());
+        verify(tasks, never()).fail(any(), any(), any(), anyString(), anyString(), anyBoolean(), any());
+    }
+
+    @Test
+    void schedulesRetryForTemporaryProviderUnavailable() {
+        var queued = task(GenerationTask.Status.QUEUED, false, null);
+        var dispatching = task(queued.id(), GenerationTask.Status.DISPATCHING, false, null);
+        var retryQueued = task(queued.id(), GenerationTask.Status.RETRY_QUEUED, false, null);
+        var attempt = attempt(queued.id(), GenerationTask.AttemptStatus.REQUESTING);
+        var route = new GenerationTasks.Route(profile(), gateway);
+
+        when(tasks.find(queued.id())).thenReturn(Mono.just(queued));
+        when(tasks.latestAttempt(queued.id())).thenReturn(Mono.just(Optional.empty()));
+        when(tasks.nextAttemptNumber(queued.id())).thenReturn(Mono.just(1));
+        when(tasks.beginProcessing(eq(queued), any()))
+                .thenReturn(Mono.just(new GenerationTaskStore.Processing(dispatching, attempt)));
+        when(tasks.cancelled(any())).thenReturn(Mono.just(false));
+        when(tasks.routeFor(any(), eq(MODEL_ID))).thenReturn(Mono.just(route));
+        when(tasks.markProviderRequestStarted(queued.id())).thenReturn(Mono.just(dispatching));
+        when(gateway.submit(any())).thenReturn(Mono.error(new MediaGenerationGateway.Failure(
+                "generation-provider-request-failed", "供应商接口返回 HTTP 503", true)));
+        when(tasks.scheduleRetry(
+                        eq(queued.id()),
+                        eq(attempt.id()),
+                        eq(ProviderFailureClassifier.UNAVAILABLE_CODE),
+                        eq(ProviderFailureClassifier.UNAVAILABLE_MESSAGE),
+                        isNull()))
+                .thenReturn(Mono.just(retryQueued));
+        when(events.publish(any(), anyString(), anyMap())).thenReturn(Mono.empty());
+
+        StepVerifier.create(pipeline.process(queued.id()))
+                .assertNext(result -> assertThat(result.status())
+                        .isEqualTo(GenerationTask.Status.RETRY_QUEUED))
+                .verifyComplete();
+
+        verify(tasks).scheduleRetry(
+                eq(queued.id()),
+                eq(attempt.id()),
+                eq(ProviderFailureClassifier.UNAVAILABLE_CODE),
+                eq(ProviderFailureClassifier.UNAVAILABLE_MESSAGE),
+                isNull());
+        verify(tasks, never()).fail(any(), any(), any(), anyString(), anyString(), anyBoolean(), any());
+    }
+
+    @Test
+    void stopsAfterTheThirdTemporaryProviderFailure() {
+        var queued = task(GenerationTask.Status.QUEUED, false, null);
+        var dispatching = task(queued.id(), GenerationTask.Status.DISPATCHING, false, null);
+        var failed = task(queued.id(), GenerationTask.Status.FAILED, false, null);
+        var attempt = attempt(queued.id(), GenerationTask.AttemptStatus.REQUESTING, 3);
+        var route = new GenerationTasks.Route(profile(), gateway);
+
+        when(tasks.find(queued.id())).thenReturn(Mono.just(queued));
+        when(tasks.latestAttempt(queued.id())).thenReturn(Mono.just(Optional.empty()));
+        when(tasks.nextAttemptNumber(queued.id())).thenReturn(Mono.just(3));
+        when(tasks.beginProcessing(eq(queued), any()))
+                .thenReturn(Mono.just(new GenerationTaskStore.Processing(dispatching, attempt)));
+        when(tasks.cancelled(any())).thenReturn(Mono.just(false));
+        when(tasks.routeFor(any(), eq(MODEL_ID))).thenReturn(Mono.just(route));
+        when(tasks.markProviderRequestStarted(queued.id())).thenReturn(Mono.just(dispatching));
+        when(gateway.submit(any())).thenReturn(Mono.error(new MediaGenerationGateway.Failure(
+                "generation-provider-request-failed", "供应商接口返回 HTTP 503", true)));
         when(tasks.fail(
                         eq(queued.id()),
                         eq(attempt.id()),
                         any(),
-                        eq(MediaGenerationGateway.RATE_LIMITED_CODE),
-                        eq(MediaGenerationGateway.RATE_LIMITED_MESSAGE),
-                        eq(false),
+                        eq("generation-attempts-exhausted"),
+                        eq("任务尝试次数已达上限。"),
+                        eq(true),
                         isNull()))
                 .thenReturn(Mono.just(failed));
         when(events.publish(any(), anyString(), anyMap())).thenReturn(Mono.empty());
@@ -305,14 +436,106 @@ class GenerationTaskPipelineTest {
                         .isEqualTo(GenerationTask.Status.FAILED))
                 .verifyComplete();
 
+        verify(tasks, never()).scheduleRetry(any(), any(), anyString(), anyString(), any());
         verify(tasks).fail(
                 eq(queued.id()),
                 eq(attempt.id()),
                 any(),
-                eq(MediaGenerationGateway.RATE_LIMITED_CODE),
-                eq(MediaGenerationGateway.RATE_LIMITED_MESSAGE),
+                eq("generation-attempts-exhausted"),
+                eq("任务尝试次数已达上限。"),
+                eq(true),
+                isNull());
+    }
+
+    @Test
+    void terminatesSensitiveProviderStateDuringPolling() {
+        var running = task(GenerationTask.Status.PROVIDER_RUNNING, true, "provider-task-1");
+        var failed = task(running.id(), GenerationTask.Status.FAILED, true, "provider-task-1");
+        var attempt = attempt(running.id(), GenerationTask.AttemptStatus.RUNNING);
+        var route = new GenerationTasks.Route(profile(), gateway);
+
+        when(tasks.find(running.id())).thenReturn(Mono.just(running));
+        when(tasks.latestAttempt(running.id())).thenReturn(Mono.just(Optional.of(attempt)));
+        when(tasks.cancelled(any())).thenReturn(Mono.just(false));
+        when(tasks.routeFor(any(), eq(MODEL_ID))).thenReturn(Mono.just(route));
+        when(gateway.find(any())).thenReturn(Mono.just(new MediaGenerationGateway.State(
+                MediaGenerationGateway.Phase.FAILED,
+                "provider-task-1",
+                "provider-request-1",
+                "1026",
+                "input new_sensitive",
+                null)));
+        when(tasks.fail(
+                        eq(running.id()),
+                        eq(attempt.id()),
+                        any(),
+                        eq(ProviderFailureClassifier.SENSITIVE_CODE),
+                        eq(ProviderFailureClassifier.SENSITIVE_MESSAGE),
+                        eq(true),
+                        eq("provider-task-1")))
+                .thenReturn(Mono.just(failed));
+        when(tasks.markSensitivePrompt(failed, "provider-a")).thenReturn(Mono.empty());
+        when(events.publish(any(), anyString(), anyMap())).thenReturn(Mono.empty());
+
+        StepVerifier.create(pipeline.process(running.id()))
+                .assertNext(result -> assertThat(result.status())
+                        .isEqualTo(GenerationTask.Status.FAILED))
+                .verifyComplete();
+
+        verify(tasks, never()).scheduleRetry(any(), any(), anyString(), anyString(), any());
+        verify(tasks).markSensitivePrompt(failed, "provider-a");
+    }
+
+    @Test
+    void failsInputAssetUrlUnavailableOnceWithoutCallingTheProvider() {
+        var queued = task(GenerationTask.Status.QUEUED, false, null);
+        var dispatching = task(queued.id(), GenerationTask.Status.DISPATCHING, false, null);
+        var failed = task(queued.id(), GenerationTask.Status.FAILED, false, null);
+        var attempt = attempt(queued.id(), GenerationTask.AttemptStatus.REQUESTING);
+        var route = new GenerationTasks.Route(profile(), gateway);
+
+        when(tasks.find(queued.id())).thenReturn(Mono.just(queued));
+        when(tasks.latestAttempt(queued.id())).thenReturn(Mono.just(Optional.empty()));
+        when(tasks.nextAttemptNumber(queued.id())).thenReturn(Mono.just(1));
+        when(tasks.beginProcessing(eq(queued), any()))
+                .thenReturn(Mono.just(new GenerationTaskStore.Processing(dispatching, attempt)));
+        when(tasks.cancelled(any())).thenReturn(Mono.just(false));
+        when(tasks.routeFor(any(), eq(MODEL_ID))).thenReturn(Mono.just(route));
+        when(tasks.markProviderRequestStarted(queued.id())).thenReturn(Mono.just(dispatching));
+        when(gateway.submit(any())).thenReturn(Mono.error(new MediaGenerationGateway.Failure(
+                MediaGenerationGateway.INPUT_ASSET_URL_UNAVAILABLE_CODE,
+                MediaGenerationGateway.INPUT_ASSET_URL_UNAVAILABLE_MESSAGE,
+                false)));
+        when(tasks.fail(
+                        eq(queued.id()),
+                        eq(attempt.id()),
+                        any(),
+                        eq(MediaGenerationGateway.INPUT_ASSET_URL_UNAVAILABLE_CODE),
+                        eq(MediaGenerationGateway.INPUT_ASSET_URL_UNAVAILABLE_MESSAGE),
+                        eq(false),
+                        isNull()))
+                .thenReturn(Mono.just(failed));
+        when(events.publish(any(), anyString(), anyMap())).thenReturn(Mono.empty());
+
+        StepVerifier.create(pipeline.process(queued.id()))
+                .assertNext(result -> {
+                    assertThat(result.status()).isEqualTo(GenerationTask.Status.FAILED);
+                    assertThat(result.providerRequestSent()).isFalse();
+                })
+                .verifyComplete();
+
+        verify(tasks, times(1)).beginProcessing(eq(queued), any());
+        verify(gateway, times(1)).submit(any());
+        verify(tasks).fail(
+                eq(queued.id()),
+                eq(attempt.id()),
+                any(),
+                eq(MediaGenerationGateway.INPUT_ASSET_URL_UNAVAILABLE_CODE),
+                eq(MediaGenerationGateway.INPUT_ASSET_URL_UNAVAILABLE_MESSAGE),
                 eq(false),
                 isNull());
+        verify(audit).localFailure(failed, MediaGenerationGateway.INPUT_ASSET_URL_UNAVAILABLE_CODE);
+        verify(audit, never()).providerFailure(any(), any());
     }
 
     @Test
@@ -940,10 +1163,15 @@ class GenerationTaskPipelineTest {
 
     private static GenerationTask.Attempt attempt(
             UUID taskId, GenerationTask.AttemptStatus status) {
+        return attempt(taskId, status, 1);
+    }
+
+    private static GenerationTask.Attempt attempt(
+            UUID taskId, GenerationTask.AttemptStatus status, int attemptNo) {
         return new GenerationTask.Attempt(
                 UUID.randomUUID(),
                 taskId,
-                1,
+                attemptNo,
                 UUID.randomUUID(),
                 MODEL_ID,
                 "provider-task-1",

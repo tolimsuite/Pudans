@@ -1,6 +1,8 @@
 package cn.tolim.pudans.infra.r2dbc.creation;
 
+import cn.tolim.pudans.contract.creation.GenerationErrorNote;
 import cn.tolim.pudans.contract.creation.GenerationTask;
+import cn.tolim.pudans.contract.creation.GenerationTaskNote;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
@@ -46,6 +48,14 @@ public class GenerationTaskStore {
     private static final String ATTEMPT_COLUMNS = """
             id, task_id, attempt_no, channel_id, model_id, provider_task_id, provider_request_id,
             status, error_code, error_message, started_at, finished_at
+            """;
+
+    private static final String NOTE_COLUMNS = """
+            task_id, note, updated_by, updated_at
+            """;
+
+    private static final String ERROR_NOTE_COLUMNS = """
+            error_code, note, updated_by, updated_at
             """;
 
     private static final String INSERT_TASK = """
@@ -110,15 +120,33 @@ public class GenerationTaskStore {
 
     public Flux<GenerationTask> listMine(
             String ownerId, String workspaceId, UUID sessionId, Instant before, int limit) {
-        return list(ownerId, workspaceId, sessionId, before, limit);
+        return list(ownerId, workspaceId, sessionId, null, before, limit);
     }
 
     public Flux<GenerationTask> listAll(Instant before, int limit) {
-        return list(null, null, null, before, limit);
+        return list(null, null, null, null, before, limit);
+    }
+
+    public Flux<GenerationTask> listFailed(Instant before, int limit) {
+        return list(
+                null,
+                null,
+                null,
+                List.of(GenerationTask.Status.FAILED, GenerationTask.Status.CANCELLED),
+                before,
+                limit);
     }
 
     private Flux<GenerationTask> list(
-            String ownerId, String workspaceId, UUID sessionId, Instant before, int limit) {
+            String ownerId,
+            String workspaceId,
+            UUID sessionId,
+            Collection<GenerationTask.Status> statuses,
+            Instant before,
+            int limit) {
+        var statusFilter = statuses == null || statuses.isEmpty()
+                ? ""
+                : "AND status IN (" + placeholders(statuses, "status") + ")\n";
         var spec = databaseClient
                 .sql(SELECT_TASK
                         + """
@@ -126,6 +154,9 @@ public class GenerationTaskStore {
                               OR (owner_id = :ownerId AND workspace_id = :workspaceId))
                             AND (CAST(:sessionId AS uuid) IS NULL
                               OR session_id = CAST(:sessionId AS uuid))
+                          """
+                        + statusFilter
+                        + """
                             AND (CAST(:before AS timestamptz) IS NULL
                               OR created_at < CAST(:before AS timestamptz))
                           ORDER BY created_at DESC, id DESC
@@ -138,6 +169,9 @@ public class GenerationTaskStore {
         spec = sessionId == null
                 ? spec.bindNull("sessionId", UUID.class)
                 : spec.bind("sessionId", sessionId);
+        if (statuses != null && !statuses.isEmpty()) {
+            spec = bindStatuses(spec, statuses, "status");
+        }
         spec = before == null
                 ? spec.bindNull("before", OffsetDateTime.class)
                 : spec.bind("before", OffsetDateTime.ofInstant(before, ZoneOffset.UTC));
@@ -317,6 +351,47 @@ public class GenerationTaskStore {
                                     providerTaskId,
                                     null,
                                     finishedAt)
+                            .thenReturn(task);
+                });
+    }
+
+    // 可重试失败回到 retry_queued，当前 attempt 保留真实错误，任务错误字段留给最终失败。
+    @Transactional
+    public Mono<GenerationTask> retryAfterFailure(
+            UUID taskId,
+            UUID attemptId,
+            Collection<GenerationTask.Status> expected,
+            String errorCode,
+            String errorMessage,
+            String providerTaskId,
+            Instant retriedAt) {
+        var expectedSql = placeholders(expected, "expected");
+        var sql = """
+                UPDATE generation_tasks
+                SET status = 'retry_queued',
+                    provider_request_sent = FALSE,
+                    provider_task_id = NULL,
+                    error_code = NULL,
+                    error_message = NULL,
+                    finished_at = NULL
+                WHERE id = :id AND status IN (%s)
+                RETURNING
+                """.formatted(expectedSql) + TASK_COLUMNS;
+        var spec = bindStatuses(databaseClient.sql(sql).bind("id", taskId), expected, "expected");
+        return spec.map(taskMapper())
+                .one()
+                .flatMap(task -> {
+                    if (attemptId == null) {
+                        return Mono.just(task);
+                    }
+                    return finishAttempt(
+                                    attemptId,
+                                    GenerationTask.AttemptStatus.FAILED,
+                                    errorCode,
+                                    errorMessage,
+                                    providerTaskId,
+                                    null,
+                                    retriedAt)
                             .thenReturn(task);
                 });
     }
@@ -515,6 +590,83 @@ public class GenerationTaskStore {
                 .defaultIfEmpty(0L);
     }
 
+    public Flux<GenerationTaskNote> findNotesByTaskIds(Collection<UUID> taskIds) {
+        if (taskIds.isEmpty()) {
+            return Flux.empty();
+        }
+        return databaseClient
+                .sql("SELECT " + NOTE_COLUMNS + " FROM generation_task_notes WHERE task_id IN (:taskIds)")
+                .bind("taskIds", taskIds)
+                .map(noteMapper())
+                .all();
+    }
+
+    public Mono<GenerationTaskNote> upsertNote(
+            UUID taskId, String note, String updatedBy, Instant updatedAt) {
+        return databaseClient
+                .sql("""
+                        INSERT INTO generation_task_notes (task_id, note, updated_by, updated_at)
+                        VALUES (:taskId, :note, :updatedBy, :updatedAt)
+                        ON CONFLICT (task_id) DO UPDATE
+                        SET note = EXCLUDED.note,
+                            updated_by = EXCLUDED.updated_by,
+                            updated_at = EXCLUDED.updated_at
+                        RETURNING
+                        """ + NOTE_COLUMNS)
+                .bind("taskId", taskId)
+                .bind("note", note)
+                .bind("updatedBy", updatedBy)
+                .bind("updatedAt", offset(updatedAt))
+                .map(noteMapper())
+                .one();
+    }
+
+    public Mono<Void> deleteNote(UUID taskId) {
+        return databaseClient
+                .sql("DELETE FROM generation_task_notes WHERE task_id = :taskId")
+                .bind("taskId", taskId)
+                .then();
+    }
+
+    public Flux<GenerationErrorNote> findErrorNotesByErrorCodes(Collection<String> errorCodes) {
+        if (errorCodes.isEmpty()) {
+            return Flux.empty();
+        }
+        return databaseClient
+                .sql("SELECT " + ERROR_NOTE_COLUMNS
+                        + " FROM generation_error_notes WHERE error_code IN (:errorCodes)")
+                .bind("errorCodes", errorCodes)
+                .map(errorNoteMapper())
+                .all();
+    }
+
+    public Mono<GenerationErrorNote> upsertErrorNote(
+            String errorCode, String note, String updatedBy, Instant updatedAt) {
+        return databaseClient
+                .sql("""
+                        INSERT INTO generation_error_notes (error_code, note, updated_by, updated_at)
+                        VALUES (:errorCode, :note, :updatedBy, :updatedAt)
+                        ON CONFLICT (error_code) DO UPDATE
+                        SET note = EXCLUDED.note,
+                            updated_by = EXCLUDED.updated_by,
+                            updated_at = EXCLUDED.updated_at
+                        RETURNING
+                        """ + ERROR_NOTE_COLUMNS)
+                .bind("errorCode", errorCode)
+                .bind("note", note)
+                .bind("updatedBy", updatedBy)
+                .bind("updatedAt", offset(updatedAt))
+                .map(errorNoteMapper())
+                .one();
+    }
+
+    public Mono<Void> deleteErrorNote(String errorCode) {
+        return databaseClient
+                .sql("DELETE FROM generation_error_notes WHERE error_code = :errorCode")
+                .bind("errorCode", errorCode)
+                .then();
+    }
+
     public Mono<GenerationTask> findByIdempotencyKey(String idempotencyKey) {
         return databaseClient
                 .sql(SELECT_TASK + "WHERE idempotency_key = :idempotencyKey")
@@ -641,6 +793,22 @@ public class GenerationTaskStore {
                 row.get("error_message", String.class),
                 instant(row.get("started_at", OffsetDateTime.class)),
                 instant(row.get("finished_at", OffsetDateTime.class)));
+    }
+
+    private static BiFunction<Row, RowMetadata, GenerationTaskNote> noteMapper() {
+        return (row, metadata) -> new GenerationTaskNote(
+                row.get("task_id", UUID.class),
+                row.get("note", String.class),
+                row.get("updated_by", String.class),
+                instant(row.get("updated_at", OffsetDateTime.class)));
+    }
+
+    private static BiFunction<Row, RowMetadata, GenerationErrorNote> errorNoteMapper() {
+        return (row, metadata) -> new GenerationErrorNote(
+                row.get("error_code", String.class),
+                row.get("note", String.class),
+                row.get("updated_by", String.class),
+                instant(row.get("updated_at", OffsetDateTime.class)));
     }
 
     private static Map<String, Object> jsonSettings(String json) {

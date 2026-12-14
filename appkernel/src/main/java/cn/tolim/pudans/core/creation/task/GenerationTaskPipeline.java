@@ -7,6 +7,8 @@ import cn.tolim.pudans.contract.storage.StorageRoute;
 import cn.tolim.pudans.core.creation.content.Voices;
 import cn.tolim.pudans.core.creation.provider.MediaGenerationGateway;
 import cn.tolim.pudans.core.creation.provider.GenerationParameterSchema;
+import cn.tolim.pudans.core.ai.gateway.ProviderFailureSignals;
+import cn.tolim.pudans.core.creation.provider.ProviderFailureClassifier;
 import cn.tolim.pudans.core.creation.provider.ProviderRateLimits;
 import cn.tolim.pudans.core.storage.StorageRoutes;
 import cn.tolim.pudans.core.storage.StorageTransfer;
@@ -95,6 +97,18 @@ public class GenerationTaskPipeline {
                 "任务尝试次数已达上限。",
                 task.providerRequestSent(),
                 task.providerTaskId());
+    }
+
+    // Worker 在重试前发现终态失败时直接收敛，避免把敏感错误带入下一次 attempt。
+    public Mono<GenerationTask> terminate(GenerationTask task, String errorCode, String errorMessage) {
+        return failTask(
+                task,
+                null,
+                errorCode,
+                errorMessage,
+                task.providerRequestSent(),
+                task.providerTaskId(),
+                null);
     }
 
     private Mono<GenerationTask> process(GenerationTask task) {
@@ -246,7 +260,11 @@ public class GenerationTaskPipeline {
                             .subscribeOn(Schedulers.boundedElastic())
                             .timeout(SUBMIT_TIMEOUT)
                             .map(submission -> new SubmissionResult(submission, null))
-                            .onErrorResume(error -> submissionFailure(started, context.attempt(), error)
+                            .onErrorResume(error -> submissionFailure(
+                                            started,
+                                            context.attempt(),
+                                            error,
+                                            route.profile().provider())
                                     .map(failed -> new SubmissionResult(null, failed)))
                             .flatMap(result -> result.failure() != null
                                     ? Mono.just(result.failure())
@@ -385,12 +403,14 @@ public class GenerationTaskPipeline {
                                 state,
                                 PROVIDER_POLL_LIMIT,
                                 false))
-                        .onErrorResume(error -> failFromError(
+                        .onErrorResume(error -> providerFailure(
                                 context.task(),
                                 context.attempt(),
                                 error,
+                                route.profile().provider(),
                                 true,
-                                context.task().providerTaskId())));
+                                context.task().providerTaskId(),
+                                ProviderFailureClassifier.Stage.INTERNAL)));
     }
 
     private Mono<MediaGenerationGateway.State> lookup(
@@ -438,15 +458,17 @@ public class GenerationTaskPipeline {
                             ? Mono.just(running)
                             : archive(running, attempt, state));
             case FAILED -> archivePartial(withProviderReference(task, providerTaskId), state)
-                    .then(Mono.defer(() -> failTask(
+                    .then(Mono.defer(() -> providerFailure(
                             withProviderReference(task, providerTaskId),
                             attempt,
                             state.errorCode() == null
                                     ? "generation-provider-failed"
                                     : state.errorCode(),
                             state.errorMessage() == null ? "供应商任务执行失败。" : state.errorMessage(),
+                            route.profile().provider(),
                             true,
-                            providerTaskId)));
+                            providerTaskId,
+                            ProviderFailureClassifier.Stage.POLL)));
             case CANCELLED -> archivePartial(withProviderReference(task, providerTaskId), state)
                     .then(Mono.defer(() -> cancelTask(
                             withProviderReference(task, providerTaskId), attempt, false)));
@@ -515,12 +537,14 @@ public class GenerationTaskPipeline {
                                                         state,
                                                         remainingPolls - 1,
                                                         true))
-                                                .onErrorResume(error -> failFromError(
+                                                .onErrorResume(error -> providerFailure(
                                                         latest,
                                                         attempt,
                                                         error,
+                                                        route.profile().provider(),
                                                         true,
-                                                        latest.providerTaskId()))));
+                                                        latest.providerTaskId(),
+                                                        ProviderFailureClassifier.Stage.INTERNAL))));
     }
 
     private Mono<GenerationTask> ensureProviderRunning(
@@ -823,29 +847,126 @@ public class GenerationTaskPipeline {
     }
 
     private Mono<GenerationTask> submissionFailure(
-            GenerationTask task, GenerationTask.Attempt attempt, Throwable error) {
-        if (ProviderRateLimits.isRateLimited(error)) {
+            GenerationTask task, GenerationTask.Attempt attempt, Throwable error, String provider) {
+        var classification = ProviderFailureClassifier.classify(
+                error, provider, ProviderFailureClassifier.Stage.SUBMIT);
+        var providerRequestSent = error instanceof MediaGenerationGateway.Failure failure
+                ? failure.requestSent()
+                : !(error instanceof ApiException api && api.getStatusCode().is4xxClientError());
+        return providerFailure(
+                task,
+                attempt,
+                classification,
+                provider,
+                providerRequestSent,
+                task.providerTaskId());
+    }
+
+    private Mono<GenerationTask> providerFailure(
+            GenerationTask task,
+            GenerationTask.Attempt attempt,
+            Throwable error,
+            String provider,
+            boolean providerRequestSent,
+            String providerTaskId,
+            ProviderFailureClassifier.Stage stage) {
+        return providerFailure(
+                task,
+                attempt,
+                ProviderFailureClassifier.classify(error, provider, stage),
+                provider,
+                providerRequestSent,
+                providerTaskId);
+    }
+
+    private Mono<GenerationTask> providerFailure(
+            GenerationTask task,
+            GenerationTask.Attempt attempt,
+            String errorCode,
+            String errorMessage,
+            String provider,
+            boolean providerRequestSent,
+            String providerTaskId,
+            ProviderFailureClassifier.Stage stage) {
+        return providerFailure(
+                task,
+                attempt,
+                ProviderFailureClassifier.classify(
+                        errorCode,
+                        errorMessage,
+                        provider,
+                        ProviderFailureSignals.httpStatus(errorMessage),
+                        stage),
+                provider,
+                providerRequestSent,
+                providerTaskId);
+    }
+
+    private Mono<GenerationTask> providerFailure(
+            GenerationTask task,
+            GenerationTask.Attempt attempt,
+            ProviderFailureClassifier.Classification classification,
+            String provider,
+            boolean providerRequestSent,
+            String providerTaskId) {
+        if (classification.sensitive()
+                || classification.kind() == ProviderFailureClassifier.Kind.TERMINAL
+                || classification.kind() == ProviderFailureClassifier.Kind.LOCAL
+                || classification.kind() == ProviderFailureClassifier.Kind.UNKNOWN) {
             return failTask(
                     task,
                     attempt,
-                    MediaGenerationGateway.RATE_LIMITED_CODE,
-                    MediaGenerationGateway.RATE_LIMITED_MESSAGE,
-                    false,
-                    task.providerTaskId());
+                    classification.errorCode(),
+                    classification.errorMessage(),
+                    providerRequestSent,
+                    providerTaskId,
+                    provider);
         }
-        if (error instanceof MediaGenerationGateway.Failure failure) {
-            return failTask(
+        if (attempt != null && attempt.attemptNo() < GenerationTaskKeys.MAX_ATTEMPTS) {
+            return retryTask(
                     task,
                     attempt,
-                    failure.code(),
-                    errorMessage(error),
-                    failure.requestSent(),
-                    task.providerTaskId());
+                    classification,
+                    provider,
+                    providerRequestSent,
+                    providerTaskId);
         }
-        // 供应商 4xx 拒绝不会创建远端任务，可按未发送处理。
-        var providerRequestSent = !(error instanceof ApiException api
-                && api.getStatusCode().is4xxClientError());
-        return failFromError(task, attempt, error, providerRequestSent, task.providerTaskId());
+        return failTask(
+                task,
+                attempt,
+                "generation-attempts-exhausted",
+                "任务尝试次数已达上限。",
+                providerRequestSent,
+                providerTaskId,
+                provider);
+    }
+
+    private Mono<GenerationTask> retryTask(
+            GenerationTask task,
+            GenerationTask.Attempt attempt,
+            ProviderFailureClassifier.Classification classification,
+            String provider,
+            boolean providerRequestSent,
+            String providerTaskId) {
+        return tasks
+                .scheduleRetry(
+                        task.id(),
+                        attempt.id(),
+                        classification.errorCode(),
+                        classification.errorMessage(),
+                        providerTaskId)
+                .flatMap(queued -> {
+                    audit.providerFailure(
+                            queued, attempt, provider, classification.errorCode(), providerRequestSent);
+                    return events
+                            .publish(
+                                    queued,
+                                    GenerationTaskEvents.TASK_PROGRESS,
+                                    retryData(queued, attempt, classification.errorCode()))
+                            .thenReturn(queued);
+                })
+                .switchIfEmpty(Mono.defer(() -> tasks.find(task.id())))
+                .defaultIfEmpty(task);
     }
 
     private Mono<GenerationTask> failFromError(
@@ -897,29 +1018,60 @@ public class GenerationTaskPipeline {
             String errorMessage,
             boolean providerRequestSent,
             String providerTaskId) {
+        return failTask(
+                task,
+                attempt,
+                errorCode,
+                errorMessage,
+                providerRequestSent,
+                providerTaskId,
+                null);
+    }
+
+    private Mono<GenerationTask> failTask(
+            GenerationTask task,
+            GenerationTask.Attempt attempt,
+            String errorCode,
+            String errorMessage,
+            boolean providerRequestSent,
+            String providerTaskId,
+            String provider) {
         if (task.terminal()) {
             return Mono.just(task);
         }
         var code = errorCode(errorCode);
         var message = errorMessage(errorMessage);
+        var terminalLocal = ProviderFailureClassifier.localInputFailure(code);
+        var requestSent = terminalLocal ? false : providerRequestSent;
+        if (terminalLocal) {
+            log.warn("生成任务本地输入素材配置失败：task={} code={}", task.id(), code);
+        }
         return tasks.fail(
                         task.id(),
                         attempt == null ? null : attempt.id(),
                         ACTIVE_STATUSES,
                         code,
                         message,
-                        providerRequestSent,
+                        requestSent,
                         providerTaskId)
                 .flatMap(failed -> {
                     if (failed.status() != GenerationTask.Status.FAILED) {
                         return Mono.just(failed);
                     }
-                    audit.providerFailure(failed, code);
+                    if (terminalLocal) {
+                        audit.localFailure(failed, code);
+                    } else {
+                        audit.providerFailure(failed, attempt, provider, code, requestSent);
+                    }
+                    var markSensitive = ProviderFailureClassifier.sensitiveInput(code, message)
+                            ? tasks.markSensitivePrompt(failed, provider)
+                            : Mono.<Void>empty();
                     return events
                             .publish(
                                     failed,
                                     GenerationTaskEvents.TASK_FAILED,
                                     failedData(failed))
+                            .then(markSensitive)
                             .thenReturn(failed);
                 })
                 .switchIfEmpty(Mono.defer(() -> tasks.find(task.id())))
@@ -992,6 +1144,18 @@ public class GenerationTaskPipeline {
         data.put("status", task.status().getCode());
         data.put("attemptNo", attempt.attemptNo());
         data.put("providerTaskId", task.providerTaskId());
+        return data;
+    }
+
+    private static Map<String, Object> retryData(
+            GenerationTask task, GenerationTask.Attempt attempt, String errorCode) {
+        var data = new LinkedHashMap<String, Object>();
+        data.put("taskId", task.id());
+        data.put("status", task.status().getCode());
+        data.put("attemptNo", attempt.attemptNo());
+        data.put("nextAttemptNo", attempt.attemptNo() + 1);
+        data.put("errorCode", errorCode);
+        data.put("retry", true);
         return data;
     }
 

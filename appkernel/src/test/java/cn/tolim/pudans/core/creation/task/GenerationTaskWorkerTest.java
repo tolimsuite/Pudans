@@ -13,6 +13,8 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import cn.tolim.pudans.contract.creation.GenerationTask;
+import cn.tolim.pudans.core.creation.provider.MediaGenerationGateway;
+import cn.tolim.pudans.core.creation.provider.ProviderFailureClassifier;
 import cn.tolim.pudans.infra.redis.ReactiveRedisTokenLease.LeaseResult;
 import cn.tolim.pudans.infra.redis.ReactiveRedisTokenLease.TokenLease;
 import cn.tolim.pudans.infra.r2dbc.creation.GenerationTaskStore;
@@ -22,6 +24,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -115,6 +118,84 @@ class GenerationTaskWorkerTest {
 
         verify(queue).deadLetter("1-0", TASK_ID, "attempts-exhausted");
         verifyNoInteractions(leases);
+    }
+
+    @Test
+    void terminatesARetryTaskWhoseLatestAttemptWasSensitive() {
+        var retrying = task(GenerationTask.Status.RETRY_QUEUED);
+        var failed = task(GenerationTask.Status.FAILED);
+        var attempt = failedAttempt(
+                ProviderFailureClassifier.SENSITIVE_CODE,
+                ProviderFailureClassifier.SENSITIVE_MESSAGE);
+        var message = message(TASK_ID);
+        when(tasks.find(TASK_ID)).thenReturn(Mono.just(retrying));
+        when(tasks.latestAttempt(TASK_ID)).thenReturn(Mono.just(Optional.of(attempt)));
+        when(pipeline.terminate(
+                        retrying,
+                        ProviderFailureClassifier.SENSITIVE_CODE,
+                        ProviderFailureClassifier.SENSITIVE_MESSAGE))
+                .thenReturn(Mono.just(failed));
+        when(queue.deadLetter("1-0", TASK_ID, "terminal-retry-blocked")).thenReturn(Mono.empty());
+
+        StepVerifier.create(worker.processMessage(message)).verifyComplete();
+
+        verify(pipeline).terminate(
+                retrying,
+                ProviderFailureClassifier.SENSITIVE_CODE,
+                ProviderFailureClassifier.SENSITIVE_MESSAGE);
+        verify(queue).deadLetter("1-0", TASK_ID, "terminal-retry-blocked");
+        verify(store, never()).countAttempts(any());
+        verifyNoInteractions(leases);
+    }
+
+    @Test
+    void allowsARetryTaskWhoseLatestAttemptWasLocalInputFailure() {
+        var retrying = task(GenerationTask.Status.RETRY_QUEUED);
+        var succeeded = task(GenerationTask.Status.SUCCEEDED);
+        var attempt = failedAttempt(
+                MediaGenerationGateway.INPUT_ASSET_URL_UNAVAILABLE_CODE,
+                MediaGenerationGateway.INPUT_ASSET_URL_UNAVAILABLE_MESSAGE);
+        var lease = lease();
+        var message = message(TASK_ID);
+        when(tasks.find(TASK_ID)).thenReturn(Mono.just(retrying));
+        when(tasks.latestAttempt(TASK_ID)).thenReturn(Mono.just(Optional.of(attempt)));
+        when(store.countAttempts(TASK_ID)).thenReturn(Mono.just(1L));
+        when(leases.acquire(TASK_ID)).thenReturn(Mono.just(lease));
+        when(leases.heartbeats(eq(lease), anyString())).thenReturn(Flux.never());
+        when(pipeline.process(TASK_ID)).thenReturn(Mono.just(succeeded));
+        when(queue.acknowledge("1-0")).thenReturn(Mono.empty());
+        when(leases.release(lease)).thenReturn(Mono.just(LeaseResult.APPLIED));
+
+        StepVerifier.create(worker.processMessage(message)).verifyComplete();
+
+        verify(pipeline, never()).terminate(any(), anyString(), anyString());
+        verify(pipeline).process(TASK_ID);
+        verify(queue).acknowledge("1-0");
+    }
+
+    @Test
+    void allowsARetryTaskWhoseLatestAttemptWasTemporary() {
+        var retrying = task(GenerationTask.Status.RETRY_QUEUED);
+        var succeeded = task(GenerationTask.Status.SUCCEEDED);
+        var attempt = failedAttempt(
+                ProviderFailureClassifier.UNAVAILABLE_CODE,
+                ProviderFailureClassifier.UNAVAILABLE_MESSAGE);
+        var lease = lease();
+        var message = message(TASK_ID);
+        when(tasks.find(TASK_ID)).thenReturn(Mono.just(retrying));
+        when(tasks.latestAttempt(TASK_ID)).thenReturn(Mono.just(Optional.of(attempt)));
+        when(store.countAttempts(TASK_ID)).thenReturn(Mono.just(1L));
+        when(leases.acquire(TASK_ID)).thenReturn(Mono.just(lease));
+        when(leases.heartbeats(eq(lease), anyString())).thenReturn(Flux.never());
+        when(pipeline.process(TASK_ID)).thenReturn(Mono.just(succeeded));
+        when(queue.acknowledge("1-0")).thenReturn(Mono.empty());
+        when(leases.release(lease)).thenReturn(Mono.just(LeaseResult.APPLIED));
+
+        StepVerifier.create(worker.processMessage(message)).verifyComplete();
+
+        verify(pipeline, never()).terminate(any(), anyString(), anyString());
+        verify(pipeline).process(TASK_ID);
+        verify(queue).acknowledge("1-0");
     }
 
     @Test
@@ -349,5 +430,21 @@ class GenerationTaskWorkerTest {
                 NOW,
                 status == GenerationTask.Status.QUEUED ? null : NOW,
                 status.terminal() ? NOW : null);
+    }
+
+    private static GenerationTask.Attempt failedAttempt(String errorCode, String errorMessage) {
+        return new GenerationTask.Attempt(
+                UUID.randomUUID(),
+                TASK_ID,
+                1,
+                UUID.randomUUID(),
+                MODEL_ID,
+                null,
+                null,
+                GenerationTask.AttemptStatus.FAILED,
+                errorCode,
+                errorMessage,
+                NOW,
+                NOW);
     }
 }

@@ -17,7 +17,9 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import cn.tolim.pudans.contract.creation.Asset;
+import cn.tolim.pudans.contract.creation.GenerationErrorNote;
 import cn.tolim.pudans.contract.creation.GenerationTask;
+import cn.tolim.pudans.contract.creation.GenerationTaskNote;
 import cn.tolim.pudans.contract.creation.VoiceProfile;
 import cn.tolim.pudans.contract.creation.dto.GenerationTaskResultView;
 import cn.tolim.pudans.contract.creation.dto.GenerationTaskStartRequest;
@@ -33,6 +35,7 @@ import cn.tolim.pudans.core.creation.provider.GenerationModelCatalog;
 import cn.tolim.pudans.core.creation.provider.GenerationModelProfile;
 import cn.tolim.pudans.core.creation.provider.MediaGenerationGateway;
 import cn.tolim.pudans.core.creation.provider.MediaGenerationGateways;
+import cn.tolim.pudans.core.creation.provider.ProviderFailureClassifier;
 import cn.tolim.pudans.core.rbac.permission.PermissionDirectory;
 import cn.tolim.pudans.core.storage.FileRecords;
 import cn.tolim.pudans.core.user.Accounts;
@@ -113,6 +116,9 @@ class GenerationTasksTest {
     GenerationTaskCancellations cancellations;
 
     @Mock
+    GenerationSensitivePromptGuard sensitivePromptGuard;
+
+    @Mock
     FileRecords fileRecords;
 
     @Mock
@@ -154,6 +160,7 @@ class GenerationTasksTest {
                 gateways,
                 events,
                 cancellations,
+                sensitivePromptGuard,
                 fileRecords,
                 pricing,
                 quotas,
@@ -166,6 +173,11 @@ class GenerationTasksTest {
                 permissions);
         tasks.setClock(Clock.fixed(NOW, ZoneOffset.UTC));
         lenient().when(capabilities.isEnabled(anyString())).thenReturn(Mono.just(true));
+        lenient()
+                .when(sensitivePromptGuard.blocked(any(), any(), anyString()))
+                .thenReturn(Mono.just(false));
+        lenient().when(store.listAttempts(any())).thenReturn(Flux.empty());
+        lenient().when(store.listAttempts(any())).thenReturn(Flux.empty());
         lenient().when(accounts.getUser(anyString())).thenReturn(Mono.empty());
         lenient()
                 .when(permissions.catalog())
@@ -687,6 +699,63 @@ class GenerationTasksTest {
     }
 
     @Test
+    void refusesToRetryASensitiveFailureWithoutCallingTheProvider() {
+        var failed = withFailure(
+                task(
+                        UUID.randomUUID(),
+                        "alice",
+                        "workspace-a",
+                        GenerationTask.Status.FAILED,
+                        false,
+                        null),
+                ProviderFailureClassifier.SENSITIVE_CODE);
+        when(store.findById(failed.id())).thenReturn(Mono.just(failed));
+
+        StepVerifier.create(tasks.retry(ALICE, failed.id()))
+                .expectErrorSatisfies(error -> assertThat(error)
+                        .isInstanceOfSatisfying(ApiException.class, api -> {
+                            assertThat(api.getStatusCode().value()).isEqualTo(409);
+                            assertThat(api.getCode())
+                                    .isEqualTo("generation-sensitive-retry-forbidden");
+                            assertThat(api.getReason())
+                                    .isEqualTo("该提示词已被官方服务判定为不可用，请修改提示词或输入素材后重新生成。");
+                        }))
+                .verify();
+
+        verifyNoInteractions(catalog, gateways, quotas);
+        verify(store, never()).countAttempts(any());
+        verify(store, never()).retry(any(), anyBoolean(), any(), any(), any());
+        verify(queue, never()).enqueue(any(), anyString());
+    }
+
+    @Test
+    void refusesToRetryWhenOnlyTheLatestAttemptWasSensitive() {
+        var failed = withFailure(
+                task(
+                        UUID.randomUUID(),
+                        "alice",
+                        "workspace-a",
+                        GenerationTask.Status.FAILED,
+                        false,
+                        null),
+                "generation-attempts-exhausted");
+        when(store.findById(failed.id())).thenReturn(Mono.just(failed));
+        when(store.listAttempts(failed.id()))
+                .thenReturn(Flux.just(failedAttempt(failed.id(), "1026")));
+
+        StepVerifier.create(tasks.retry(ALICE, failed.id()))
+                .expectErrorSatisfies(error -> assertThat(error)
+                        .isInstanceOfSatisfying(ApiException.class, api -> {
+                            assertThat(api.getStatusCode().value()).isEqualTo(409);
+                            assertThat(api.getCode())
+                                    .isEqualTo("generation-sensitive-retry-forbidden");
+                        }))
+                .verify();
+
+        verify(store, never()).retry(any(), anyBoolean(), any(), any(), any());
+    }
+
+    @Test
     void refusesToRetryAFailedVideoTaskOutsideTheSixSupportedModes() {
         var failed = task(
                 UUID.randomUUID(),
@@ -772,6 +841,62 @@ class GenerationTasksTest {
         assertThat(units.getValue())
                 .containsEntry("request", BigDecimal.ONE)
                 .containsEntry("video_second", new BigDecimal("4"));
+        verify(store).retry(failed.id(), false, null, RETRY_RESERVATION_ID, normalized);
+    }
+
+    @Test
+    void retriesAnInputAssetUrlFailureAfterTheStorageConfigurationIsFixed() {
+        var failed = withFailure(
+                task(
+                        UUID.randomUUID(),
+                        "alice",
+                        "workspace-a",
+                        GenerationTask.Status.FAILED,
+                        false,
+                        null,
+                        GenerationTask.MediaType.VIDEO,
+                        GenerationTask.Operation.TEXT,
+                        "prompt",
+                        Map.of("duration", 4)),
+                MediaGenerationGateway.INPUT_ASSET_URL_UNAVAILABLE_CODE);
+        var normalized = Map.<String, Object>of(
+                "resolution", "480P",
+                "duration", 4,
+                "ratio", "adaptive",
+                "audio", false);
+        var retryQueued = withReservation(
+                withStatus(failed, GenerationTask.Status.RETRY_QUEUED),
+                RETRY_RESERVATION_ID);
+        when(store.findById(failed.id())).thenReturn(Mono.just(failed));
+        when(store.countAttempts(failed.id())).thenReturn(Mono.just(1L));
+        when(catalogs.getIfAvailable()).thenReturn(catalog);
+        when(catalog.resolve(eq(MODEL_ID), any())).thenReturn(Mono.just(videoProfile()));
+        when(gateways.find("provider-a")).thenReturn(Optional.of(gateway));
+        when(catalog.normalize(any(), eq(GenerationTask.MediaType.VIDEO), eq(failed.settings())))
+                .thenReturn(normalized);
+        when(catalog.validate(
+                        any(),
+                        eq(GenerationTask.MediaType.VIDEO),
+                        eq(GenerationTask.Operation.TEXT),
+                        any(),
+                        eq(normalized),
+                        anyList()))
+                .thenReturn(Mono.empty());
+        when(pricing.quoteMedia(eq(MODEL_ID), any(), eq(NOW)))
+                .thenReturn(Mono.just(quote()));
+        when(quotas.reserve(eq(ALICE), anyCollection(), any()))
+                .thenReturn(Mono.just(reservation(RETRY_RESERVATION_ID, failed.id())));
+        when(store.retry(failed.id(), false, null, RETRY_RESERVATION_ID, normalized))
+                .thenReturn(Mono.just(retryQueued));
+        when(events.publish(eq(retryQueued), eq(GenerationTaskEvents.TASK_QUEUED), any()))
+                .thenReturn(Mono.empty());
+        when(queue.enqueue(retryQueued.id(), "retry")).thenReturn(Mono.just("2-0"));
+
+        StepVerifier.create(tasks.retry(ALICE, failed.id()))
+                .assertNext(result -> assertThat(result.status())
+                        .isEqualTo(GenerationTask.Status.RETRY_QUEUED))
+                .verifyComplete();
+
         verify(store).retry(failed.id(), false, null, RETRY_RESERVATION_ID, normalized);
     }
 
@@ -874,6 +999,90 @@ class GenerationTasksTest {
         verify(quotas).reserve(eq(ALICE), anyCollection(), reservationRequest.capture());
         assertThat(reservationRequest.getValue().taskId()).isEqualTo(inserted.getValue().id());
         assertThat(reservationRequest.getValue().credits()).isEqualByComparingTo("3.5");
+        verify(queue).enqueue(created.id(), "created");
+    }
+
+    @Test
+    void rejectsTheSamePromptCombinationAfterAnOfficialSensitiveFailure() {
+        var normalized = Map.<String, Object>of("ratio", "1:1");
+        when(store.findByIdempotencyKey(anyString())).thenReturn(Mono.empty());
+        when(catalogs.getIfAvailable()).thenReturn(catalog);
+        when(catalog.resolve(eq(MODEL_ID), any())).thenReturn(Mono.just(profile()));
+        when(catalog.normalize(any(), eq(GenerationTask.MediaType.IMAGE), any()))
+                .thenReturn(normalized);
+        when(catalog.validate(
+                        any(),
+                        eq(GenerationTask.MediaType.IMAGE),
+                        eq(GenerationTask.Operation.TEXT),
+                        any(),
+                        eq(normalized),
+                        anyList()))
+                .thenReturn(Mono.empty());
+        when(gateways.find("provider-a")).thenReturn(Optional.of(gateway));
+        when(pricing.quoteMedia(eq(MODEL_ID), any(), eq(NOW)))
+                .thenReturn(Mono.just(quote()));
+        when(sensitivePromptGuard.blocked(eq(ALICE), any(), eq("provider-a")))
+                .thenReturn(Mono.just(true));
+
+        StepVerifier.create(tasks.start(ALICE, request(), "request-1"))
+                .expectErrorSatisfies(error -> assertThat(error)
+                        .isInstanceOfSatisfying(ApiException.class, api -> {
+                            assertThat(api.getStatusCode().value()).isEqualTo(409);
+                            assertThat(api.getCode())
+                                    .isEqualTo("generation-sensitive-prompt-forbidden");
+                        }))
+                .verify();
+
+        verify(quotas, never()).reserve(any(), anyCollection(), any());
+        verify(store, never()).insertIfAbsent(any());
+        verify(queue, never()).enqueue(any(), anyString());
+        verifyNoInteractions(events);
+    }
+
+    @Test
+    void startsARiskyPromptWithoutLocalRejection() {
+        var created = task(
+                RESERVATION_TASK_ID,
+                "alice",
+                "workspace-a",
+                GenerationTask.Status.QUEUED,
+                false,
+                null);
+        var riskyPrompt = "全裸人体写真，色情挑逗姿势";
+        var normalized = Map.<String, Object>of("ratio", "1:1");
+        when(store.findByIdempotencyKey(anyString())).thenReturn(Mono.empty());
+        when(catalogs.getIfAvailable()).thenReturn(catalog);
+        when(catalog.resolve(eq(MODEL_ID), any())).thenReturn(Mono.just(profile()));
+        when(catalog.normalize(
+                        any(GenerationModelProfile.class), eq(GenerationTask.MediaType.IMAGE), any()))
+                .thenReturn(normalized);
+        when(catalog.validate(
+                        any(GenerationModelProfile.class),
+                        eq(GenerationTask.MediaType.IMAGE),
+                        eq(GenerationTask.Operation.TEXT),
+                        eq(riskyPrompt),
+                        eq(normalized),
+                        anyList()))
+                .thenReturn(Mono.empty());
+        when(gateways.find("provider-a")).thenReturn(Optional.of(gateway));
+        when(pricing.quoteMedia(eq(MODEL_ID), any(), eq(NOW)))
+                .thenReturn(Mono.just(quote()));
+        when(quotas.reserve(eq(ALICE), anyCollection(), any()))
+                .thenReturn(Mono.just(reservation(RESERVATION_ID, RESERVATION_TASK_ID)));
+        when(store.insertIfAbsent(any())).thenReturn(Mono.just(
+                new GenerationTaskStore.Insertion(created, true)));
+        when(events.publish(eq(created), eq(GenerationTaskEvents.TASK_QUEUED), any()))
+                .thenReturn(Mono.empty());
+        when(queue.enqueue(created.id(), "created")).thenReturn(Mono.just("1-0"));
+
+        StepVerifier.create(tasks.start(
+                        ALICE,
+                        request("image", "text", riskyPrompt, Map.of("ratio", "1:1")),
+                        "request-1"))
+                .assertNext(result -> assertThat(result.created()).isTrue())
+                .verifyComplete();
+
+        verify(quotas).reserve(eq(ALICE), anyCollection(), any());
         verify(queue).enqueue(created.id(), "created");
     }
 
@@ -2369,6 +2578,351 @@ class GenerationTasksTest {
     }
 
     @Test
+    void listsFailedTasksWithAdministrativeNotes() {
+        var failed = task(
+                UUID.randomUUID(),
+                "bob",
+                "workspace-b",
+                GenerationTask.Status.FAILED,
+                true,
+                "provider-task-1");
+        var cancelled = task(
+                UUID.randomUUID(),
+                "bob",
+                "workspace-b",
+                GenerationTask.Status.CANCELLED,
+                false,
+                null);
+        var note = new GenerationTaskNote(
+                failed.id(), "供应商持续限流，等待平台恢复", "admin", NOW);
+        when(store.listFailed(isNull(), eq(20))).thenReturn(Flux.just(failed, cancelled));
+        when(store.findNotesByTaskIds(List.of(failed.id(), cancelled.id())))
+                .thenReturn(Flux.just(note));
+        stubTaskNames("bob", "鲍勃", "Seedream 4.0");
+
+        var result = tasks.listFailed(null, 20).block();
+
+        assertThat(result).isNotNull();
+        assertThat(result.items()).hasSize(2);
+        assertThat(result.items().getFirst().task().status())
+                .isEqualTo(GenerationTask.Status.FAILED);
+        assertThat(result.items().getLast().task().status())
+                .isEqualTo(GenerationTask.Status.CANCELLED);
+        assertThat(result.items().getFirst().adminNote())
+                .isEqualTo("供应商持续限流，等待平台恢复");
+        assertThat(result.items().getLast().adminNote()).isNull();
+        assertThat(result.items().getFirst().adminNoteUpdatedBy()).isEqualTo("admin");
+        assertThat(result.items().getFirst().adminNoteUpdatedAt()).isEqualTo(NOW);
+        assertThat(result.items().getFirst().adminNoteSource()).isEqualTo("task");
+        assertThat(result.items().getLast().adminNoteSource()).isNull();
+    }
+
+    @Test
+    void updatesTheAdministrativeNoteOnAFailedTask() {
+        var failed = task(
+                UUID.randomUUID(),
+                "bob",
+                "workspace-b",
+                GenerationTask.Status.FAILED,
+                true,
+                "provider-task-1");
+        var saved = new GenerationTaskNote(failed.id(), "复核供应商响应", "admin", NOW);
+        when(store.findById(failed.id())).thenReturn(Mono.just(failed));
+        when(store.upsertNote(
+                        eq(failed.id()),
+                        eq("复核供应商响应"),
+                        eq("admin"),
+                        any(Instant.class)))
+                .thenReturn(Mono.just(saved));
+        stubTaskNames("bob", "鲍勃", "Seedream 4.0");
+
+        var result = tasks.updateNote(failed.id(), "  复核供应商响应  ", "admin", false).block();
+
+        assertThat(result).isNotNull();
+        assertThat(result.adminNote()).isEqualTo("复核供应商响应");
+        assertThat(result.adminNoteUpdatedBy()).isEqualTo("admin");
+        verify(store).upsertNote(eq(failed.id()), eq("复核供应商响应"), eq("admin"), any(Instant.class));
+    }
+
+    @Test
+    void updatesTheAdministrativeNoteOnACancelledTask() {
+        var cancelled = task(
+                UUID.randomUUID(),
+                "bob",
+                "workspace-b",
+                GenerationTask.Status.CANCELLED,
+                false,
+                null);
+        var saved = new GenerationTaskNote(cancelled.id(), "用户取消，已确认无残留请求", "admin", NOW);
+        when(store.findById(cancelled.id())).thenReturn(Mono.just(cancelled));
+        when(store.upsertNote(
+                        eq(cancelled.id()),
+                        eq("用户取消，已确认无残留请求"),
+                        eq("admin"),
+                        any(Instant.class)))
+                .thenReturn(Mono.just(saved));
+        stubTaskNames("bob", "鲍勃", "Seedream 4.0");
+
+        var result = tasks.updateNote(cancelled.id(), "用户取消，已确认无残留请求", "admin", false).block();
+
+        assertThat(result).isNotNull();
+        assertThat(result.task().status()).isEqualTo(GenerationTask.Status.CANCELLED);
+        assertThat(result.adminNote()).isEqualTo("用户取消，已确认无残留请求");
+    }
+
+    @Test
+    void clearsTheAdministrativeNoteOnAFailedTask() {
+        var failed = task(
+                UUID.randomUUID(),
+                "bob",
+                "workspace-b",
+                GenerationTask.Status.FAILED,
+                true,
+                "provider-task-1");
+        when(store.findById(failed.id())).thenReturn(Mono.just(failed));
+        when(store.deleteNote(failed.id())).thenReturn(Mono.empty());
+        stubTaskNames("bob", "鲍勃", "Seedream 4.0");
+
+        var result = tasks.updateNote(failed.id(), "   ", "admin", false).block();
+
+        assertThat(result).isNotNull();
+        assertThat(result.adminNote()).isNull();
+        assertThat(result.adminNoteUpdatedBy()).isNull();
+        verify(store).deleteNote(failed.id());
+    }
+
+    @Test
+    void listsFailedTasksWithInheritedErrorCodeNotesAndTaskOverrides() {
+        var taskNoted = withFailure(
+                task(
+                        UUID.randomUUID(),
+                        "bob",
+                        "workspace-b",
+                        GenerationTask.Status.FAILED,
+                        true,
+                        "provider-task-1"),
+                "generation-x");
+        var inherited = withFailure(
+                task(
+                        UUID.randomUUID(),
+                        "bob",
+                        "workspace-b",
+                        GenerationTask.Status.FAILED,
+                        false,
+                        null),
+                "generation-x");
+        var other = withFailure(
+                task(
+                        UUID.randomUUID(),
+                        "bob",
+                        "workspace-b",
+                        GenerationTask.Status.FAILED,
+                        false,
+                        null),
+                "generation-y");
+        var taskNote = new GenerationTaskNote(
+                taskNoted.id(), "本任务已确认", "admin-a", NOW.minusSeconds(60));
+        var errorNote = new GenerationErrorNote("generation-x", "同类错误处理建议", "admin-b", NOW);
+        when(store.listFailed(isNull(), eq(20)))
+                .thenReturn(Flux.just(taskNoted, inherited, other));
+        when(store.findNotesByTaskIds(List.of(taskNoted.id(), inherited.id(), other.id())))
+                .thenReturn(Flux.just(taskNote));
+        when(store.findErrorNotesByErrorCodes(List.of("generation-x", "generation-y")))
+                .thenReturn(Flux.just(errorNote));
+        stubTaskNames("bob", "鲍勃", "Seedream 4.0");
+
+        var result = tasks.listFailed(null, 20).block();
+
+        assertThat(result).isNotNull();
+        assertThat(result.items().get(0).adminNote()).isEqualTo("本任务已确认");
+        assertThat(result.items().get(0).adminNoteSource()).isEqualTo("task");
+        assertThat(result.items().get(1).adminNote()).isEqualTo("同类错误处理建议");
+        assertThat(result.items().get(1).adminNoteSource()).isEqualTo("error-code");
+        assertThat(result.items().get(1).adminNoteUpdatedBy()).isEqualTo("admin-b");
+        assertThat(result.items().get(2).adminNote()).isNull();
+        assertThat(result.items().get(2).adminNoteSource()).isNull();
+    }
+
+    @Test
+    void updatesTheSharedErrorCodeNoteAndRemovesTheTaskLevelNote() {
+        var failed = withFailure(
+                task(
+                        UUID.randomUUID(),
+                        "bob",
+                        "workspace-b",
+                        GenerationTask.Status.FAILED,
+                        true,
+                        "provider-task-1"),
+                " Generation-X ");
+        var saved = new GenerationErrorNote("generation-x", "检查存储策略", "admin", NOW);
+        when(store.findById(failed.id())).thenReturn(Mono.just(failed));
+        when(store.upsertErrorNote(eq("generation-x"), eq("检查存储策略"), eq("admin"), any(Instant.class)))
+                .thenReturn(Mono.just(saved));
+        when(store.deleteNote(failed.id())).thenReturn(Mono.empty());
+        stubTaskNames("bob", "鲍勃", "Seedream 4.0");
+
+        var result = tasks.updateNote(failed.id(), "  检查存储策略  ", "admin", true).block();
+
+        assertThat(result).isNotNull();
+        assertThat(result.adminNote()).isEqualTo("检查存储策略");
+        assertThat(result.adminNoteSource()).isEqualTo("error-code");
+        verify(store).upsertErrorNote(eq("generation-x"), eq("检查存储策略"), eq("admin"), any(Instant.class));
+        verify(store).deleteNote(failed.id());
+        verify(store, never()).upsertNote(any(), anyString(), anyString(), any());
+    }
+
+    @Test
+    void clearsTheSharedErrorCodeNoteAndTheTaskLevelNoteTogether() {
+        var failed = withFailure(
+                task(
+                        UUID.randomUUID(),
+                        "bob",
+                        "workspace-b",
+                        GenerationTask.Status.FAILED,
+                        true,
+                        "provider-task-1"),
+                "generation-x");
+        when(store.findById(failed.id())).thenReturn(Mono.just(failed));
+        when(store.deleteErrorNote("generation-x")).thenReturn(Mono.empty());
+        when(store.deleteNote(failed.id())).thenReturn(Mono.empty());
+        stubTaskNames("bob", "鲍勃", "Seedream 4.0");
+
+        var result = tasks.updateNote(failed.id(), "   ", "admin", true).block();
+
+        assertThat(result).isNotNull();
+        assertThat(result.adminNote()).isNull();
+        assertThat(result.adminNoteSource()).isNull();
+        verify(store).deleteErrorNote("generation-x");
+        verify(store).deleteNote(failed.id());
+    }
+
+    @Test
+    void clearingATaskNoteFallsBackToTheSharedErrorCodeNote() {
+        var failed = withFailure(
+                task(
+                        UUID.randomUUID(),
+                        "bob",
+                        "workspace-b",
+                        GenerationTask.Status.FAILED,
+                        true,
+                        "provider-task-1"),
+                "generation-x");
+        var inherited = new GenerationErrorNote("generation-x", "平台统一处理建议", "admin", NOW);
+        when(store.findById(failed.id())).thenReturn(Mono.just(failed));
+        when(store.deleteNote(failed.id())).thenReturn(Mono.empty());
+        when(store.findErrorNotesByErrorCodes(List.of("generation-x")))
+                .thenReturn(Flux.just(inherited));
+        stubTaskNames("bob", "鲍勃", "Seedream 4.0");
+
+        var result = tasks.updateNote(failed.id(), "   ", "admin", false).block();
+
+        assertThat(result).isNotNull();
+        assertThat(result.adminNote()).isEqualTo("平台统一处理建议");
+        assertThat(result.adminNoteSource()).isEqualTo("error-code");
+        verify(store).deleteNote(failed.id());
+        verify(store, never()).deleteErrorNote(anyString());
+    }
+
+    @Test
+    void rejectsSharedErrorCodeNotesWhenTheTaskHasNoErrorCode() {
+        var failed = task(
+                UUID.randomUUID(),
+                "bob",
+                "workspace-b",
+                GenerationTask.Status.FAILED,
+                true,
+                "provider-task-1");
+        when(store.findById(failed.id())).thenReturn(Mono.just(failed));
+
+        StepVerifier.create(tasks.updateNote(failed.id(), "排查结论", "admin", true))
+                .expectErrorSatisfies(error -> assertThat(error)
+                        .isInstanceOfSatisfying(ApiException.class, api -> {
+                            assertThat(api.getStatusCode().value()).isEqualTo(400);
+                            assertThat(api.getCode()).isEqualTo("generation-task-error-code-required");
+                        }))
+                .verify();
+
+        verify(store, never()).upsertErrorNote(anyString(), anyString(), anyString(), any());
+        verify(store, never()).upsertNote(any(), anyString(), anyString(), any());
+    }
+
+    @Test
+    void sharedErrorCodeNoteUpdatesAreVisibleToInheritedTasksImmediately() {
+        var updatedTask = withFailure(
+                task(
+                        UUID.randomUUID(),
+                        "bob",
+                        "workspace-b",
+                        GenerationTask.Status.FAILED,
+                        true,
+                        "provider-task-1"),
+                "generation-x");
+        var inheritedTask = withFailure(
+                task(
+                        UUID.randomUUID(),
+                        "bob",
+                        "workspace-b",
+                        GenerationTask.Status.FAILED,
+                        false,
+                        null),
+                "generation-x");
+        var updatedNote = new GenerationErrorNote("generation-x", "更新后的排查建议", "admin", NOW);
+        when(store.findById(updatedTask.id())).thenReturn(Mono.just(updatedTask));
+        when(store.upsertErrorNote(eq("generation-x"), eq("更新后的排查建议"), eq("admin"), any(Instant.class)))
+                .thenReturn(Mono.just(updatedNote));
+        when(store.deleteNote(updatedTask.id())).thenReturn(Mono.empty());
+        when(store.listFailed(isNull(), eq(20))).thenReturn(Flux.just(inheritedTask));
+        when(store.findNotesByTaskIds(List.of(inheritedTask.id()))).thenReturn(Flux.empty());
+        when(store.findErrorNotesByErrorCodes(List.of("generation-x")))
+                .thenReturn(Flux.just(updatedNote));
+        stubTaskNames("bob", "鲍勃", "Seedream 4.0");
+
+        var updated = tasks.updateNote(updatedTask.id(), "更新后的排查建议", "admin", true).block();
+        var listed = tasks.listFailed(null, 20).block();
+
+        assertThat(updated).isNotNull();
+        assertThat(updated.adminNote()).isEqualTo("更新后的排查建议");
+        assertThat(listed).isNotNull();
+        assertThat(listed.items().getFirst().adminNote()).isEqualTo("更新后的排查建议");
+        assertThat(listed.items().getFirst().adminNoteSource()).isEqualTo("error-code");
+    }
+
+    @Test
+    void rejectsNotesForNonFailedTasks() {
+        var succeeded = task(
+                UUID.randomUUID(),
+                "bob",
+                "workspace-b",
+                GenerationTask.Status.SUCCEEDED,
+                true,
+                "provider-task-1");
+        when(store.findById(succeeded.id())).thenReturn(Mono.just(succeeded));
+
+        StepVerifier.create(tasks.updateNote(succeeded.id(), "复核响应", "admin", false))
+                .expectErrorSatisfies(error -> assertThat(error)
+                        .isInstanceOfSatisfying(ApiException.class, api -> {
+                            assertThat(api.getStatusCode().value()).isEqualTo(409);
+                            assertThat(api.getCode()).isEqualTo("generation-task-note-not-allowed");
+                        }))
+                .verify();
+
+        verify(store, never()).upsertNote(any(), anyString(), anyString(), any());
+    }
+
+    @Test
+    void rejectsOverlongAdministrativeNotesBeforeLoadingTheTask() {
+        StepVerifier.create(tasks.updateNote(UUID.randomUUID(), "x".repeat(2001), "admin", false))
+                .expectErrorSatisfies(error -> assertThat(error)
+                        .isInstanceOfSatisfying(ApiException.class, api -> {
+                            assertThat(api.getStatusCode().value()).isEqualTo(400);
+                            assertThat(api.getCode()).isEqualTo("generation-task-note-too-long");
+                        }))
+                .verify();
+
+        verifyNoInteractions(store);
+    }
+
+    @Test
     void returnsStatusAcrossOwnerAndWorkspaceForAdministrativeInspection() {
         var running = task(
                 UUID.randomUUID(),
@@ -2766,7 +3320,7 @@ class GenerationTasksTest {
                 GenerationTask.Status.FAILED,
                 true,
                 null);
-        var attempt = failedAttempt(failed.id(), "ai-provider-request-invalid");
+        var attempt = failedAttempt(failed.id(), ProviderFailureClassifier.UNAVAILABLE_CODE);
         var retryQueued = withReservation(
                 withStatus(failed, GenerationTask.Status.RETRY_QUEUED),
                 RETRY_RESERVATION_ID);
@@ -4091,6 +4645,34 @@ class GenerationTasksTest {
                 task.createdAt(),
                 task.startedAt(),
                 status.terminal() ? NOW : null);
+    }
+
+    private static GenerationTask withFailure(GenerationTask task, String errorCode) {
+        return new GenerationTask(
+                task.id(),
+                task.ownerId(),
+                task.workspaceId(),
+                task.sessionId(),
+                task.runId(),
+                task.parentTaskId(),
+                task.parentAssetId(),
+                task.mediaType(),
+                task.operation(),
+                task.modelId(),
+                task.prompt(),
+                task.settings(),
+                task.inputAssetIds(),
+                GenerationTask.Status.FAILED,
+                task.providerRequestSent(),
+                task.providerTaskId(),
+                task.resultAssetIds(),
+                errorCode,
+                "输入素材地址不可用。",
+                task.quotaReservationId(),
+                task.idempotencyKey(),
+                task.createdAt(),
+                task.startedAt(),
+                task.finishedAt());
     }
 
     private static GenerationTask withResultAssets(

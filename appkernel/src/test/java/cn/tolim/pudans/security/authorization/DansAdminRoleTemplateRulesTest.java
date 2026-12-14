@@ -235,6 +235,10 @@ class DansAdminRoleTemplateRulesTest {
                 HttpMethod.GET,
                 API_PREFIX + "/generationtasks/-/all");
         assertAllowed(
+                "role-template-view-all-generation-tasks",
+                HttpMethod.GET,
+                API_PREFIX + "/generationtasks/-/failed");
+        assertAllowed(
                 "role-api-template-generation.yaml",
                 "role-template-view-generation-tasks",
                 HttpMethod.GET,
@@ -247,6 +251,15 @@ class DansAdminRoleTemplateRulesTest {
                 "role-template-view-all-generation-tasks",
                 HttpMethod.POST,
                 API_PREFIX + "/generationtasks/task-a/force-cancel");
+        assertAllowed(
+                BUTTON_TEMPLATE,
+                "role-template-edit-generation-task-notes",
+                HttpMethod.PUT,
+                API_PREFIX + "/generationtasks/task-a/note");
+        assertDenied(
+                "role-template-view-all-generation-tasks",
+                HttpMethod.PUT,
+                API_PREFIX + "/generationtasks/task-a/note");
     }
 
     @Test
@@ -489,6 +502,8 @@ class DansAdminRoleTemplateRulesTest {
     void dansMenusSeparateReadAccessFromAdministrativeButtons() throws Exception {
         assertThat(dependencies(MENU_TEMPLATE, "role-template-view-dans-creation-tasks"))
                 .containsExactly("role-template-view-all-generation-tasks");
+        assertThat(uiPermissions(MENU_TEMPLATE, "role-template-view-dans-creation-tasks"))
+                .containsExactly("creation-tasks:view", "creation-failed-tasks:view");
         assertThat(dependencies(MENU_TEMPLATE, "role-template-view-dans-creation-content"))
                 .containsExactly("role-template-view-all-creation-content");
         assertThat(dependencies(MENU_TEMPLATE, "role-template-view-dans-voice-library"))
@@ -592,6 +607,13 @@ class DansAdminRoleTemplateRulesTest {
         var metadata = (Map<String, Object>) roleAt(resource, roleName).get("metadata");
         var annotations = (Map<String, Object>) metadata.get("annotations");
         return (List<String>) new Yaml().load((String) annotations.get(Role.ROLE_DEPENDENCIES_ANNO));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<String> uiPermissions(String resource, String roleName) throws Exception {
+        var metadata = (Map<String, Object>) roleAt(resource, roleName).get("metadata");
+        var annotations = (Map<String, Object>) metadata.get("annotations");
+        return (List<String>) new Yaml().load((String) annotations.get(Role.UI_PERMISSIONS_ANNO));
     }
 
     private static Role.PolicyRule policyRule(Map<String, Object> rule) {

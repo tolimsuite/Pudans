@@ -5,6 +5,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import cn.tolim.pudans.contract.rbac.Role;
 import cn.tolim.pudans.extension.contract.MetadataUtil;
 import cn.tolim.pudans.infra.contract.utils.JsonUtils;
+import cn.tolim.pudans.security.authorization.AttributesRecord;
+import cn.tolim.pudans.security.authorization.AuthorizingVisitor;
+import cn.tolim.pudans.security.authorization.RequestInfoFactory;
 import com.fasterxml.jackson.core.type.TypeReference;
 import java.util.ArrayDeque;
 import java.util.HashSet;
@@ -13,7 +16,10 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpMethod;
+import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 
 class BuiltinRoleDefinitionsTest {
 
@@ -121,6 +127,7 @@ class BuiltinRoleDefinitionsTest {
                         "role-template-view-all-memory-jobs",
                         "role-template-view-all-generation-tasks",
                         "role-template-force-cancel-generation-tasks",
+                        "role-template-edit-generation-task-notes",
                         "role-template-view-all-creation-assets",
                         "role-template-view-all-creation-content",
                         "role-template-edit-creation-content",
@@ -183,6 +190,36 @@ class BuiltinRoleDefinitionsTest {
     void normalRoleGrantsOwnGenerationCapabilities() {
         assertThat(dependencyClosure(BuiltinEntities.NORMAL_ROLE))
                 .contains("role-template-manage-generation-tasks");
+    }
+
+    @Test
+    void normalRoleCoversImageAndVideoCreateFlow() {
+        var closure = dependencyClosure(BuiltinEntities.NORMAL_ROLE);
+        var rules = definitions.allRoles().stream()
+                .filter(role -> closure.contains(role.getMetadata().getName()))
+                .flatMap(role -> role.getRules() == null ? Stream.<Role.PolicyRule>empty() : role.getRules().stream())
+                .toList();
+
+        assertCreateFlowAllowed(rules, HttpMethod.GET, "/catalogs/-/creation");
+        assertCreateFlowAllowed(rules, HttpMethod.POST, "/generationtasks/-/quote");
+        assertCreateFlowAllowed(rules, HttpMethod.POST, "/generationtasks/-/start");
+        assertCreateFlowAllowed(rules, HttpMethod.POST, "/generationtasks/-/prompt-check");
+        assertCreateFlowAllowed(rules, HttpMethod.POST, "/storagefiles/-/upload");
+        assertCreateFlowAllowed(rules, HttpMethod.POST, "/storagefiles/file-a/upload/token");
+        assertCreateFlowAllowed(rules, HttpMethod.GET, "/storagefiles/file-a/upload");
+        assertCreateFlowAllowed(rules, HttpMethod.PUT, "/storagefiles/file-a/upload/parts/1");
+        assertCreateFlowAllowed(rules, HttpMethod.GET, "/storagefiles/file-a/upload/parts/1/url");
+        assertCreateFlowAllowed(rules, HttpMethod.POST, "/storagefiles/file-a/upload/complete");
+        assertCreateFlowAllowed(rules, HttpMethod.DELETE, "/storagefiles/file-a/upload");
+        assertCreateFlowAllowed(rules, HttpMethod.POST, "/assets/-/register");
+        assertCreateFlowAllowed(rules, HttpMethod.GET, "/assets/-/items");
+        assertCreateFlowAllowed(rules, HttpMethod.GET, "/generationtasks/-/mine");
+        assertCreateFlowAllowed(rules, HttpMethod.GET, "/generationtasks/task-a/status");
+        assertCreateFlowAllowed(rules, HttpMethod.GET, "/generationtasks/task-a/events");
+        assertCreateFlowAllowed(rules, HttpMethod.GET, "/generationtasks/task-a/result");
+        assertCreateFlowAllowed(rules, HttpMethod.GET, "/generationtasks/-/results");
+        assertCreateFlowAllowed(rules, HttpMethod.POST, "/storagefiles/file-a/download-url");
+        assertCreateFlowAllowed(rules, HttpMethod.POST, "/storagefiles/-/download-urls");
     }
 
     @Test
@@ -358,5 +395,19 @@ class BuiltinRoleDefinitionsTest {
             }
         }
         return visited;
+    }
+
+    private static void assertCreateFlowAllowed(
+            List<Role.PolicyRule> rules, HttpMethod method, String path) {
+        var requestInfo = RequestInfoFactory.INSTANCE.newRequestInfo(MockServerHttpRequest.method(
+                        method, "/apis/api.pudans.tolim.cn/v1alpha1" + path)
+                .build());
+        var visitor = new AuthorizingVisitor(new AttributesRecord(requestInfo));
+        for (var rule : rules) {
+            visitor.visit("normal-role", rule, null);
+        }
+        assertThat(visitor.isAllowed())
+                .as("expected normal-role to allow %s %s", method, path)
+                .isTrue();
     }
 }
