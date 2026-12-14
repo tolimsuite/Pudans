@@ -88,6 +88,22 @@ public class AssetRepository {
             LIMIT 1
             """;
 
+    private static final String ASSET_REFERENCE_SQL = """
+            SELECT EXISTS (
+                SELECT 1 FROM works
+                WHERE primary_asset_id = :id OR cover_asset_id = :id
+                UNION ALL
+                SELECT 1 FROM creation_templates
+                WHERE cover_asset_id = :id
+                UNION ALL
+                SELECT 1 FROM activities
+                WHERE cover_asset_id = :id
+                UNION ALL
+                SELECT 1 FROM assets
+                WHERE parent_asset_id = :id AND status = :activeStatus
+            ) AS referenced
+            """;
+
     private static final String RENAME_OWNED_SQL = """
             UPDATE assets
             SET name = :name, updated_at = :updatedAt
@@ -415,6 +431,16 @@ public class AssetRepository {
                 .bind("deletedAt", CreationRows.offset(deletedAt))
                 .bind("activeStatus", CreationValues.ASSET_STATUS_ACTIVE)
                 .map((row, metadata) -> true)
+                .one()
+                .defaultIfEmpty(false);
+    }
+
+    public Mono<Boolean> isReferenced(UUID id) {
+        return databaseClient
+                .sql(ASSET_REFERENCE_SQL)
+                .bind("id", id)
+                .bind("activeStatus", CreationValues.ASSET_STATUS_ACTIVE)
+                .map((row, metadata) -> Boolean.TRUE.equals(row.get("referenced", Boolean.class)))
                 .one()
                 .defaultIfEmpty(false);
     }

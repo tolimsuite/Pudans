@@ -21,10 +21,12 @@ import cn.tolim.pudans.core.storage.download.DownloadUrl;
 import cn.tolim.pudans.infra.exception.ApiException;
 import cn.tolim.pudans.infra.setting.ParameterGroups;
 import cn.tolim.pudans.infra.utils.Digests;
+import lombok.extern.slf4j.Slf4j;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
 
 @Service
+@Slf4j
 public class Downloads {
 
     private static final Duration CACHE_SAFETY = Duration.ofSeconds(30);
@@ -248,6 +250,31 @@ public class Downloads {
 
     // 直链不可用时回退到带令牌的公网代理地址，供供应商拉取素材。
     public Mono<StorageSource> providerSourceUrl(String fileId, StorageSourceOptions options) {
+        return fileRecords.get(fileId).flatMap(file -> providerSourceForFile(fileId, options)
+                .doOnError(error -> logProviderSourceFailure(
+                        file,
+                        "source-generation-failed",
+                        error.getClass().getSimpleName()))
+                .switchIfEmpty(Mono.defer(() -> {
+                    logProviderSourceFailure(file, "source-generation-empty", null);
+                    return Mono.empty();
+                })));
+    }
+
+    // 供应商地址失败日志只保留定位字段，不输出直链、令牌或完整站点地址。
+    private static void logProviderSourceFailure(
+            StorageFile file, String reason, String errorType) {
+        var spec = file.getSpec();
+        log.warn(
+                "供应商素材地址生成失败：file={} policy={} presigned=false errorType={} reason={}",
+                file.getMetadata().getName(),
+                spec.getPolicy(),
+                errorType,
+                reason);
+    }
+
+    // 预签名直链不可用时回退到站点代理地址。
+    private Mono<StorageSource> providerSourceForFile(String fileId, StorageSourceOptions options) {
         return sourceUrl(fileId, options)
                 .switchIfEmpty(Mono.defer(() -> downloadUrl(fileId, options.ttl())
                         .flatMap(download -> publicDownloadUrl(download.url())
@@ -260,8 +287,37 @@ public class Downloads {
         return parameterGroups
                 .getSite()
                 .flatMap(site -> Mono.fromCallable(() -> absolutePublicUrl(site.getSiteUrl(), path))
-                        .subscribeOn(Schedulers.boundedElastic()))
-                .onErrorResume(IllegalArgumentException.class, error -> Mono.empty());
+                        .subscribeOn(Schedulers.boundedElastic())
+                        .doOnError(
+                                IllegalArgumentException.class,
+                                error -> log.warn(
+                                        "供应商素材站点地址无效：scheme={} host={} reason=site-url-invalid",
+                                        siteScheme(site.getSiteUrl()),
+                                        siteHost(site.getSiteUrl()))))
+                .onErrorResume(IllegalArgumentException.class, error -> Mono.empty())
+                .switchIfEmpty(Mono.defer(() -> {
+                    log.warn("供应商素材站点地址不可用：scheme={} host={} reason=site-url-missing",
+                            "missing", "missing");
+                    return Mono.empty();
+                }));
+    }
+
+    // 日志只输出站点协议和主机，避免暴露路径、查询参数或令牌。
+    private static String siteScheme(String siteUrl) {
+        try {
+            return URI.create(siteUrl == null ? "" : siteUrl.trim()).getScheme();
+        } catch (RuntimeException error) {
+            return null;
+        }
+    }
+
+    // 站点主机缺失时返回空值，由日志字段明确标记。
+    private static String siteHost(String siteUrl) {
+        try {
+            return URI.create(siteUrl == null ? "" : siteUrl.trim()).getHost();
+        } catch (RuntimeException error) {
+            return null;
+        }
     }
 
     // 保留站点路径前缀后追加接口路径，避免反向代理下丢失前缀。

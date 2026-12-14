@@ -75,6 +75,18 @@ class SelfServiceRoleTemplateRulesTest {
         assertAllowed(CREATION_CONTENT_TEMPLATE, roleName, HttpMethod.GET, API_PREFIX + "/catalogs/-/assets");
         assertAllowed(CREATION_CONTENT_TEMPLATE, roleName, HttpMethod.POST, API_PREFIX + "/assets/-/register");
         assertAllowed(CREATION_CONTENT_TEMPLATE, roleName, HttpMethod.POST, API_PREFIX + "/storagefiles/-/upload");
+        assertAllowed(
+                CREATION_CONTENT_TEMPLATE, roleName, HttpMethod.GET, API_PREFIX + "/storagefiles/file-a/upload");
+        assertAllowed(
+                CREATION_CONTENT_TEMPLATE,
+                roleName,
+                HttpMethod.PUT,
+                API_PREFIX + "/storagefiles/file-a/upload/parts/1");
+        assertAllowed(
+                CREATION_CONTENT_TEMPLATE,
+                roleName,
+                HttpMethod.DELETE,
+                API_PREFIX + "/storagefiles/file-a/upload");
         assertAllowed(CREATION_CONTENT_TEMPLATE, roleName, HttpMethod.PATCH, API_PREFIX + "/assets/asset-a");
         assertAllowed(CREATION_CONTENT_TEMPLATE, roleName, HttpMethod.DELETE, API_PREFIX + "/assets/asset-a");
         assertAllowed(

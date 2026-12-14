@@ -119,6 +119,9 @@ class AssetsTest {
     @Test
     void deletesAnOwnedAsset() {
         var id = UUID.randomUUID();
+        when(assets.findOwned(id, ALICE)).thenReturn(Mono.just(asset(
+                id, "alice", "workspace-a", null, null, NOW)));
+        when(assets.isReferenced(id)).thenReturn(Mono.just(false));
         when(assets.softDeleteOwned(id, ALICE, NOW)).thenReturn(Mono.just(true));
 
         StepVerifier.create(service.delete(ALICE, id)).verifyComplete();
@@ -127,9 +130,27 @@ class AssetsTest {
     }
 
     @Test
+    void rejectsDeletingAnAssetThatIsStillReferenced() {
+        var id = UUID.randomUUID();
+        when(assets.findOwned(id, ALICE)).thenReturn(Mono.just(asset(
+                id, "alice", "workspace-a", null, null, NOW)));
+        when(assets.isReferenced(id)).thenReturn(Mono.just(true));
+
+        StepVerifier.create(service.delete(ALICE, id))
+                .expectErrorSatisfies(error -> assertThat(error)
+                        .isInstanceOfSatisfying(ApiException.class, api -> {
+                            assertThat(api.getStatusCode().value()).isEqualTo(409);
+                            assertThat(api.getCode()).isEqualTo("asset-in-use");
+                        }))
+                .verify();
+
+        verify(assets, never()).softDeleteOwned(any(), any(), any());
+    }
+
+    @Test
     void reportsAMissingAssetWhenDeleteFindsNoActiveRow() {
         var id = UUID.randomUUID();
-        when(assets.softDeleteOwned(id, ALICE, NOW)).thenReturn(Mono.just(false));
+        when(assets.findOwned(id, ALICE)).thenReturn(Mono.empty());
 
         StepVerifier.create(service.delete(ALICE, id))
                 .expectErrorSatisfies(error -> assertThat(error)
