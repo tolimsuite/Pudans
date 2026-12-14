@@ -174,21 +174,21 @@ function applyGenerationTaskEvent(queryClient: QueryClient, event: GenerationTas
         resultAssetIds: stringList(data.resultAssetIds),
         status: status as GenerationTaskSummary["status"],
     };
-    queryClient.setQueriesData<GenerationTaskSummary[]>({ queryKey: GENERATION_TASKS_QUERY_ROOT }, (tasks) => {
-        if (!tasks) {
-            return tasks;
+    queryClient.setQueriesData<unknown>({ queryKey: GENERATION_TASKS_QUERY_ROOT }, (data: unknown) => {
+        if (Array.isArray(data)) {
+            return patchTaskList(data as GenerationTaskSummary[], taskId, patch);
+        }
+        if (isTaskPageData(data)) {
+            return {
+                ...data,
+                pages: data.pages.map((page) => ({
+                    ...page,
+                    items: page.items ? patchTaskList(page.items, taskId, patch) : page.items,
+                })),
+            };
         }
 
-        return tasks.map((task) => {
-            if (task.id !== taskId) {
-                return task;
-            }
-
-            return {
-                ...task,
-                ...compactPatch(patch),
-            };
-        });
+        return data;
     });
 
     if (!TERMINAL_STATUSES.has(status)) {
@@ -255,6 +255,34 @@ async function insertResultAssets(queryClient: QueryClient, assetIds: readonly s
 }
 
 type ResultAssetsCache = WorkspaceAssetPage | InfiniteData<WorkspaceAssetPage>;
+
+type GenerationTaskPageData = {
+    items?: GenerationTaskSummary[];
+    nextCursor?: string | null;
+};
+
+function patchTaskList(
+    tasks: readonly GenerationTaskSummary[],
+    taskId: string,
+    patch: Partial<GenerationTaskSummary>,
+): GenerationTaskSummary[] {
+    return tasks.map((task) =>
+        task.id === taskId
+            ? {
+                  ...task,
+                  ...compactPatch(patch),
+              }
+            : task,
+    );
+}
+
+function isTaskPageData(value: unknown): value is InfiniteData<GenerationTaskPageData> {
+    if (typeof value !== "object" || value === null || !("pages" in value)) {
+        return false;
+    }
+
+    return Array.isArray((value as { pages?: unknown }).pages);
+}
 
 function isInfiniteData(data: ResultAssetsCache): data is InfiniteData<WorkspaceAssetPage> {
     return "pages" in data;

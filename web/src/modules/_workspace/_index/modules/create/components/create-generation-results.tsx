@@ -129,6 +129,7 @@ function GenerationMediaTile({
 }) {
     const videoRef = useRef<HTMLVideoElement>(null);
     const [aspectRatio, setAspectRatio] = useState(DEFAULT_MEDIA_ASPECT_RATIO);
+    const [failedAudioUrl, setFailedAudioUrl] = useState<string | null>(null);
     const [shareOpen, setShareOpen] = useState(false);
 
     if (urlPending) {
@@ -142,6 +143,7 @@ function GenerationMediaTile({
     const image = isImageResult(file);
     const video = isVideoResult(file);
     const audio = isAudioResult(file);
+    const audioFailed = audio && failedAudioUrl === url;
     const applyNaturalSize = (width: number, height: number) => {
         if (width > 0 && height > 0) {
             setAspectRatio(`${width} / ${height}`);
@@ -198,12 +200,42 @@ function GenerationMediaTile({
                         src={url}
                     />
                 ) : null}
-                {!image && !video ? (
-                    <div
-                        aria-hidden
-                        className={`${styles.generationTileFallback} ${audio ? styles.generationTileAudio : ""}`}
-                    />
+                {audio ? (
+                    <>
+                        <div className={`${styles.generationTileFallback} ${styles.generationTileAudio}`} />
+                        {audioFailed ? (
+                            <div
+                                className={styles.generationTileState}
+                                style={{ pointerEvents: "none", position: "relative", zIndex: 2 }}
+                            >
+                                <span>音频加载失败。</span>
+                                <Button
+                                    onClick={() => setFailedAudioUrl(null)}
+                                    size="small"
+                                    style={{ pointerEvents: "auto" }}
+                                    variant="outline"
+                                >
+                                    重试
+                                </Button>
+                            </div>
+                        ) : (
+                            <div
+                                className={styles.generationTileState}
+                                style={{ pointerEvents: "none", position: "relative", zIndex: 2 }}
+                            >
+                                <audio
+                                    aria-label={file.originalName ?? "音频生成结果"}
+                                    controls
+                                    onError={() => setFailedAudioUrl(url)}
+                                    preload="metadata"
+                                    src={url}
+                                    style={{ pointerEvents: "auto", width: "100%" }}
+                                />
+                            </div>
+                        )}
+                    </>
                 ) : null}
+                {!image && !video && !audio ? <div aria-hidden className={styles.generationTileFallback} /> : null}
                 <Link aria-label="打开生成详情" className={styles.templateCardLink} href={href} />
                 <div
                     className={styles.generationTileHover}

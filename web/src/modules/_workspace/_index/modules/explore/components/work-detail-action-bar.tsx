@@ -1,5 +1,7 @@
 "use client";
 
+import { type ReactNode, createContext, useContext } from "react";
+
 import {
     BrowseIcon,
     DeleteIcon,
@@ -16,6 +18,12 @@ import { formatCount } from "@/modules/_workspace/_console/composables/_format";
 
 export type WorkActionContext = "assets" | "create" | "explore";
 
+const WorkRemixAvailabilityContext = createContext<boolean | null>(null);
+
+export function WorkRemixAvailabilityProvider({ available, children }: { available: boolean; children: ReactNode }) {
+    return <WorkRemixAvailabilityContext.Provider value={available}>{children}</WorkRemixAvailabilityContext.Provider>;
+}
+
 type WorkDetailActionBarProps = {
     context: WorkActionContext;
     isAdmin: boolean;
@@ -27,7 +35,7 @@ type WorkDetailActionBarProps = {
     onLike?: () => void;
     onPublish?: () => void;
     onPublishTemplate?: () => void;
-    onRemix: () => void;
+    onRemix?: () => void;
     onRename?: () => void;
     onShare?: () => void;
     onTakedown?: () => void;
@@ -61,6 +69,7 @@ export function WorkDetailActionBar({
 }: WorkDetailActionBarProps) {
     // 探索页是公共场景，即使作者本人也不出现管理动作；红线：非作者任何上下文都不出现。
     const manage = isOwner && context !== "explore";
+    const remixAvailable = useContext(WorkRemixAvailabilityContext) ?? true;
 
     return (
         <div className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-3">
@@ -138,9 +147,11 @@ export function WorkDetailActionBar({
                     </>
                 ) : (
                     <>
-                        <Button icon={<ImageIcon />} onClick={onRemix} theme="primary">
-                            一键做同款
-                        </Button>
+                        {remixAvailable && onRemix ? (
+                            <Button icon={<ImageIcon />} onClick={onRemix} theme="primary">
+                                一键做同款
+                            </Button>
+                        ) : null}
                         {/* 下架/违规处理只用于治理他人作品，作者本人用自己的取消发布。 */}
                         {isAdmin && !isOwner && onTakedown ? (
                             <Button onClick={onTakedown} theme="danger" variant="text">
