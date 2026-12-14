@@ -2,13 +2,14 @@
 
 import { type ReactNode, useState } from "react";
 
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { DownloadIcon } from "tdesign-icons-react";
-import { Alert, Button, Drawer, Empty, Skeleton, Tag, Tooltip } from "tdesign-react";
+import { Alert, Button, Collapse, Drawer, Empty, Progress, Skeleton, Tag, Tooltip } from "tdesign-react";
 
 import { useCopyToClipboard } from "@/hooks/ui/use-copy-to-clipboard";
 import { useMessagePrompt } from "@/hooks/ui/use-message-prompt";
 import { useDownload } from "@/hooks/utils/use-download";
+import { usePermission } from "@/hooks/utils/use-permission";
 import { useWorkspaceAssetUrl } from "@/modules/_workspace/_index/modules/assets/composables/_asset-url";
 
 import { CopyableIdentifier } from "../../../../components/copyable-identifier";
@@ -23,22 +24,33 @@ import {
     formatElapsedTime,
     maskIdentifier,
 } from "../../../../composables/_format";
+import { useConsoleSession } from "../../../../composables/_session";
 import {
     type GenerationTask,
     type GenerationTaskArchivedFile,
     type GenerationTaskAttempt,
     getGenerationTaskResult,
     getGenerationTaskStatus,
+    retryGenerationTask,
 } from "../../composables/_dans";
 import {
+    DANS_CREATION_TASKS_KEY,
+    DANS_FAILED_CREATION_TASKS_KEY,
+    DANS_MY_CREATION_TASKS_KEY,
+} from "../../composables/_query-keys";
+import {
+    type GenerationTaskFailurePresentation,
     generationTaskAttemptStatusLabel,
     generationTaskAttemptStatusTheme,
     generationTaskErrorLabel,
+    generationTaskErrorMessage,
     generationTaskMediaTypeLabel,
     generationTaskOperationLabel,
+    generationTaskProgress,
     generationTaskRegistrationStateLabel,
     generationTaskStatusLabel,
     generationTaskStatusTheme,
+    resolveTaskFailurePresentation,
 } from "../composables/_task-status";
 
 type TaskDetailDrawerProps = {
@@ -51,25 +63,49 @@ type DetailItem = {
     value?: ReactNode;
 };
 
-const ABNORMAL_STATUSES = new Set(["cancelled", "failed"]);
-
 // 详情按业务模块分组，空值整行不渲染，避免满屏“未填写”。
 export function TaskDetailDrawer({ onClose, task: taskProp }: TaskDetailDrawerProps) {
+    const prompt = useMessagePrompt();
+    const queryClient = useQueryClient();
+    const sessionQuery = useConsoleSession();
+    const { can } = usePermission({ permissions: sessionQuery.data?.uiPermissions }, "creation-tasks:view");
+    const canViewDiagnostics = can("creation-failed-tasks:view");
     const statusQuery = useQuery({
         queryFn: () => getGenerationTaskStatus(taskProp.id),
         queryKey: ["dans", "creation", "generation-task-status", taskProp.id],
     });
-    const resultQuery = useQuery({
-        queryFn: () => getGenerationTaskResult(taskProp.id),
-        queryKey: ["dans", "creation", "generation-task-result", taskProp.id],
-    });
     const task = statusQuery.data?.task ?? taskProp;
     const status = statusQuery.data;
     const attempts = status?.attempts ?? [];
+    const presentation = resolveTaskFailurePresentation(task, attempts);
+    const resultQuery = useQuery({
+        enabled: presentation.showResult,
+        queryFn: () => getGenerationTaskResult(taskProp.id),
+        queryKey: ["dans", "creation", "generation-task-result", taskProp.id],
+    });
     const result = resultQuery.data;
-    const errorCode = task.errorCode?.trim();
-    const errorMessage = task.errorMessage?.trim();
-    const abnormal = ABNORMAL_STATUSES.has(task.status ?? "");
+    const taskStatus = task.status?.trim() ?? "";
+    const showFailed = taskStatus === "failed";
+    const showCancelled = taskStatus === "cancelled";
+    const showSucceeded = taskStatus === "succeeded";
+    const showProgress = !showFailed && !showCancelled && !showSucceeded;
+    const isOwner = Boolean(task.ownerId && sessionQuery.data?.username === task.ownerId);
+    const showRetry = showFailed && presentation.canRetry && isOwner;
+    const showOwnerRetryHint = showFailed && presentation.canRetry && sessionQuery.isSuccess && !isOwner;
+    const lastErrorAttemptId = [...attempts]
+        .reverse()
+        .find((attempt) => Boolean(attempt.errorCode?.trim() || attempt.errorMessage?.trim()))?.id;
+    const retry = useMutation({
+        mutationFn: () => retryGenerationTask(task.id),
+        onError: (error) => prompt.error({ content: consoleErrorMessage(error) }),
+        onSuccess: () => {
+            prompt.success({ content: "已提交重新生成。" });
+            void statusQuery.refetch();
+            void queryClient.invalidateQueries({ queryKey: DANS_CREATION_TASKS_KEY });
+            void queryClient.invalidateQueries({ queryKey: DANS_MY_CREATION_TASKS_KEY });
+            void queryClient.invalidateQueries({ queryKey: DANS_FAILED_CREATION_TASKS_KEY });
+        },
+    });
 
     return (
         <Drawer
@@ -179,6 +215,25 @@ export function TaskDetailDrawer({ onClose, task: taskProp }: TaskDetailDrawerPr
                     title="执行上下文"
                 />
 
+                {showFailed ? (
+                    <FailureSummarySection
+                        attempts={attempts}
+                        pending={statusQuery.isPending}
+                        presentation={presentation}
+                    />
+                ) : null}
+                {showCancelled ? <CancelledSummarySection /> : null}
+                {showProgress ? <ActiveSummarySection task={task} /> : null}
+                {showFailed ? (
+                    <RootCauseSection
+                        allowRetry={showRetry}
+                        onRetry={() => retry.mutate()}
+                        presentation={presentation}
+                        retrying={retry.isPending}
+                        showOwnerRetryHint={showOwnerRetryHint}
+                    />
+                ) : null}
+
                 <section className="flex min-w-0 flex-col gap-3">
                     <SectionHeading aside={`共 ${attempts.length} 次`} title="尝试记录" />
                     {statusQuery.isPending ? <Skeleton animation="gradient" theme="paragraph" /> : null}
@@ -188,7 +243,12 @@ export function TaskDetailDrawer({ onClose, task: taskProp }: TaskDetailDrawerPr
                     {attempts.length > 0 ? (
                         <div className="flex flex-col gap-3">
                             {attempts.map((attempt) => (
-                                <AttemptCard attempt={attempt} key={attempt.id} modelName={task.modelName} />
+                                <AttemptCard
+                                    attempt={attempt}
+                                    emphasizeError={attempt.id === lastErrorAttemptId}
+                                    key={attempt.id}
+                                    modelName={task.modelName}
+                                />
                             ))}
                         </div>
                     ) : null}
@@ -199,79 +259,304 @@ export function TaskDetailDrawer({ onClose, task: taskProp }: TaskDetailDrawerPr
                         message={`生成状态加载失败：${consoleErrorMessage(statusQuery.error)}`}
                         operation={
                             <Button onClick={() => void statusQuery.refetch()} size="small" variant="text">
-                                重试
+                                重试状态
                             </Button>
                         }
                         theme="error"
                     />
                 ) : null}
 
-                <section className="flex min-w-0 flex-col gap-3">
-                    <SectionHeading title="执行结果" />
-                    {abnormal && (errorCode || errorMessage) ? (
-                        <Alert
-                            maxLine={6}
-                            message={errorMessage || "供应商未返回错误详情。"}
-                            theme="error"
-                            title={errorCode ? `${generationTaskErrorLabel(errorCode)}（${errorCode}）` : "生成失败"}
-                        />
-                    ) : null}
-                    {resultQuery.error ? (
-                        <Alert
-                            message={`生成结果加载失败：${consoleErrorMessage(resultQuery.error)}`}
-                            operation={
-                                <Button onClick={() => void resultQuery.refetch()} size="small" variant="text">
-                                    重试
-                                </Button>
-                            }
-                            theme="error"
-                        />
-                    ) : null}
-                    {resultQuery.isPending ? <Skeleton animation="gradient" theme="paragraph" /> : null}
-                    {result ? (
-                        <>
-                            <DescriptionGrid
-                                columns={2}
-                                items={visibleItems([
-                                    {
-                                        label: "结果状态",
-                                        value: result.status ? <TaskStatusTag status={result.status} /> : undefined,
-                                    },
-                                    {
-                                        label: "归档注册状态",
-                                        value: result.registrationState
-                                            ? generationTaskRegistrationStateLabel(result.registrationState)
-                                            : undefined,
-                                    },
-                                    {
-                                        label: "结果资产",
-                                        value: `${formatCount(result.resultAssetIds?.length ?? 0)} 个`,
-                                    },
-                                    dateItem("完成时间", result.finishedAt),
-                                ])}
+                {canViewDiagnostics ? (
+                    <DiagnosticsPanel
+                        attempts={attempts}
+                        codes={presentation.diagnosticCodes}
+                        runId={status?.runId}
+                        task={task}
+                    />
+                ) : null}
+
+                {presentation.showResult ? (
+                    <section className="flex min-w-0 flex-col gap-3">
+                        <SectionHeading title="执行结果" />
+                        {resultQuery.error ? (
+                            <Alert
+                                message={`生成结果加载失败：${consoleErrorMessage(resultQuery.error)}`}
+                                operation={
+                                    <Button
+                                        loading={resultQuery.isFetching}
+                                        onClick={() => void resultQuery.refetch()}
+                                        size="small"
+                                        variant="text"
+                                    >
+                                        重试读取结果
+                                    </Button>
+                                }
+                                theme="error"
                             />
-                            {result.message?.trim() ? (
-                                <span className="text-sm break-words whitespace-pre-wrap">{result.message}</span>
-                            ) : null}
-                            <IdentifierList ids={result.resultAssetIds} />
-                            {result.storageFiles?.length ? (
-                                <div className="flex min-w-0 flex-col gap-3">
-                                    {result.storageFiles.map((file, index) => (
-                                        <ArchivedFileCard
-                                            file={file}
-                                            key={file.fileId ?? `${file.originalName ?? "file"}-${index}`}
-                                        />
-                                    ))}
-                                </div>
-                            ) : (
-                                <EmptyValue text="暂无归档文件" />
-                            )}
-                        </>
-                    ) : null}
-                </section>
+                        ) : null}
+                        {resultQuery.isPending ? <Skeleton animation="gradient" theme="paragraph" /> : null}
+                        {result ? (
+                            <>
+                                <DescriptionGrid
+                                    columns={2}
+                                    items={visibleItems([
+                                        {
+                                            label: "结果状态",
+                                            value: result.status ? <TaskStatusTag status={result.status} /> : undefined,
+                                        },
+                                        {
+                                            label: "归档注册状态",
+                                            value: result.registrationState
+                                                ? generationTaskRegistrationStateLabel(result.registrationState)
+                                                : undefined,
+                                        },
+                                        {
+                                            label: "结果资产",
+                                            value: `${formatCount(result.resultAssetIds?.length ?? 0)} 个`,
+                                        },
+                                        dateItem("完成时间", result.finishedAt),
+                                    ])}
+                                />
+                                {result.message?.trim() ? (
+                                    <span className="text-sm break-words whitespace-pre-wrap">{result.message}</span>
+                                ) : null}
+                                <IdentifierList ids={result.resultAssetIds} />
+                                {result.storageFiles?.length ? (
+                                    <div className="flex min-w-0 flex-col gap-3">
+                                        {result.storageFiles.map((file, index) => (
+                                            <ArchivedFileCard
+                                                file={file}
+                                                key={file.fileId ?? `${file.originalName ?? "file"}-${index}`}
+                                            />
+                                        ))}
+                                    </div>
+                                ) : (
+                                    <EmptyValue text="暂无归档文件" />
+                                )}
+                            </>
+                        ) : null}
+                    </section>
+                ) : null}
             </div>
         </Drawer>
     );
+}
+
+function FailureSummarySection({
+    attempts,
+    pending,
+    presentation,
+}: {
+    attempts: readonly GenerationTaskAttempt[];
+    pending: boolean;
+    presentation: GenerationTaskFailurePresentation;
+}) {
+    return (
+        <section className="flex min-w-0 flex-col gap-3">
+            <SectionHeading title="失败摘要" />
+            <Alert
+                maxLine={4}
+                message={attemptSummaryText(attempts, pending)}
+                theme="error"
+                title={presentation.summaryTitle}
+            />
+        </section>
+    );
+}
+
+function CancelledSummarySection() {
+    return (
+        <section className="flex min-w-0 flex-col gap-3">
+            <SectionHeading title="取消摘要" />
+            <Alert maxLine={4} message="任务已取消，未生成可用结果。" theme="warning" title="任务已取消" />
+        </section>
+    );
+}
+
+function ActiveSummarySection({ task }: { task: GenerationTask }) {
+    const progress = generationTaskProgress(task.status);
+    const statusLabel = generationTaskStatusLabel(task.status);
+
+    return (
+        <section className="flex min-w-0 flex-col gap-3">
+            <SectionHeading aside={statusLabel} title="执行进度" />
+            <div className="flex min-w-0 flex-col gap-2 rounded-xl border border-[var(--td-component-stroke)] p-3">
+                <Progress label={`${statusLabel} · ${progress}%`} percentage={progress} theme="line" />
+                <span className="text-sm text-[var(--td-text-color-secondary)]">
+                    任务正在处理中，结果将在完成后展示。
+                </span>
+            </div>
+        </section>
+    );
+}
+
+function RootCauseSection({
+    allowRetry,
+    onRetry,
+    presentation,
+    retrying,
+    showOwnerRetryHint,
+}: {
+    allowRetry: boolean;
+    onRetry: () => void;
+    presentation: GenerationTaskFailurePresentation;
+    retrying: boolean;
+    showOwnerRetryHint: boolean;
+}) {
+    return (
+        <section className="flex min-w-0 flex-col gap-3">
+            <SectionHeading title="根因说明" />
+            <div className="flex min-w-0 flex-col gap-3 rounded-xl border border-[var(--td-component-stroke)] p-3">
+                <p className="m-0 text-sm leading-6 break-words">{presentation.summaryMessage}</p>
+                {presentation.retryLabel ? (
+                    <div className="flex min-w-0 flex-wrap items-center gap-2">
+                        {allowRetry ? (
+                            <Button loading={retrying} onClick={onRetry} size="small" theme="primary">
+                                {presentation.retryLabel}
+                            </Button>
+                        ) : (
+                            <span className="text-xs text-[var(--td-text-color-secondary)]">
+                                {presentation.retryLabel}
+                            </span>
+                        )}
+                        {showOwnerRetryHint ? (
+                            <span className="text-xs text-[var(--td-text-color-placeholder)]">
+                                需由任务发起人重新生成。
+                            </span>
+                        ) : null}
+                    </div>
+                ) : null}
+            </div>
+        </section>
+    );
+}
+
+function DiagnosticsPanel({
+    attempts,
+    codes,
+    runId,
+    task,
+}: {
+    attempts: readonly GenerationTaskAttempt[];
+    codes: string[];
+    runId?: string;
+    task: GenerationTask;
+}) {
+    const latestProviderAttempt = [...attempts]
+        .reverse()
+        .find((attempt) => attempt.providerRequestId?.trim() || attempt.providerTaskId?.trim());
+
+    return (
+        <Collapse defaultValue={[]} expandIconPlacement="right">
+            <Collapse.Panel
+                header="诊断信息"
+                headerRightContent={
+                    <span className="text-xs text-[var(--td-text-color-placeholder)]">
+                        {codes.length ? `${codes.length} 个错误码` : "无错误码"}
+                    </span>
+                }
+                value="diagnostics"
+            >
+                <div className="flex min-w-0 flex-col gap-3 pt-1">
+                    <DescriptionGrid
+                        columns={2}
+                        items={visibleItems([
+                            { label: "任务 ID", value: <CopyableIdentifier value={task.id} /> },
+                            {
+                                label: "运行 ID",
+                                value: runId ? <CopyableIdentifier mask value={runId} /> : undefined,
+                            },
+                            {
+                                label: "模型 ID",
+                                value: task.modelId ? <CopyableIdentifier mask value={task.modelId} /> : undefined,
+                            },
+                            {
+                                label: "供应商任务编号",
+                                value: latestProviderAttempt?.providerTaskId ? (
+                                    <CopyableIdentifier mask value={latestProviderAttempt.providerTaskId} />
+                                ) : undefined,
+                            },
+                            {
+                                label: "供应商请求编号",
+                                value: latestProviderAttempt?.providerRequestId ? (
+                                    <CopyableIdentifier mask value={latestProviderAttempt.providerRequestId} />
+                                ) : undefined,
+                            },
+                        ])}
+                    />
+                    <div className="grid grid-cols-1 gap-2 rounded-xl bg-[var(--td-bg-color-secondarycontainer)] p-3 text-xs sm:grid-cols-[120px_minmax(0,1fr)]">
+                        <span className="text-[var(--td-text-color-placeholder)]">任务错误码</span>
+                        <span className="font-mono break-all">{task.errorCode?.trim() || "无"}</span>
+                        <span className="text-[var(--td-text-color-placeholder)]">任务错误消息</span>
+                        <span className="break-words whitespace-pre-wrap">{diagnosticText(task.errorMessage)}</span>
+                    </div>
+                    {codes.length ? (
+                        <div className="flex flex-wrap items-center gap-1">
+                            <span className="text-xs text-[var(--td-text-color-placeholder)]">错误码：</span>
+                            {codes.map((code) => (
+                                <Tag className="font-mono" key={code} size="small" variant="light">
+                                    {code}
+                                </Tag>
+                            ))}
+                        </div>
+                    ) : null}
+                    <div className="flex min-w-0 flex-col gap-1">
+                        <span className="text-xs text-[var(--td-text-color-placeholder)]">尝试错误码</span>
+                        {attempts.length ? (
+                            attempts.map((attempt) => (
+                                <div
+                                    className="rounded-lg bg-[var(--td-bg-color-secondarycontainer)] p-2 text-xs"
+                                    key={attempt.id}
+                                >
+                                    <span className="font-medium">第 {attempt.attemptNo ?? "未知"} 次</span>
+                                    <span className="ml-2 font-mono break-all">
+                                        {attempt.errorCode?.trim() || "无错误码"}
+                                    </span>
+                                    <span className="mt-1 block break-words whitespace-pre-wrap">
+                                        {diagnosticText(attempt.errorMessage)}
+                                    </span>
+                                </div>
+                            ))
+                        ) : (
+                            <span className="text-xs text-[var(--td-text-color-placeholder)]">暂无尝试记录</span>
+                        )}
+                    </div>
+                </div>
+            </Collapse.Panel>
+        </Collapse>
+    );
+}
+
+function attemptSummaryText(attempts: readonly GenerationTaskAttempt[], pending: boolean): string {
+    if (pending) {
+        return "正在读取尝试记录。";
+    }
+    if (attempts.length === 0) {
+        return "任务执行失败，暂无尝试记录。";
+    }
+
+    const allFailed = attempts.every((attempt) => attempt.status === "failed" || attempt.status === "cancelled");
+
+    return allFailed ? `已尝试 ${attempts.length} 次，全部失败。` : `已尝试 ${attempts.length} 次，请查看尝试记录。`;
+}
+
+function diagnosticText(message?: string | null): string {
+    const trimmed = message?.trim();
+
+    if (!trimmed) {
+        return "无";
+    }
+    if (trimmed.includes("{") || trimmed.toLowerCase().includes('"error"')) {
+        return "结构化供应商响应已隐藏。";
+    }
+
+    const redacted = trimmed
+        .replace(/https?:\/\/\S+/gi, "[链接已隐藏]")
+        .replace(/([?&](?:token|secret|signature|password|key)=)[^&\s]+/gi, "$1[已隐藏]")
+        .replace(/\b(token|secret|signature|password|key)\s*[:=]\s*[^\s,;]+/gi, "$1=[已隐藏]")
+        .replace(/\bBearer\s+[A-Za-z0-9._-]+/gi, "Bearer [已隐藏]");
+
+    return redacted.length > 600 ? `${redacted.slice(0, 600)}…` : redacted;
 }
 
 // 值缺失的字段整行丢弃，只有真实数据才占位。
@@ -355,7 +640,15 @@ function providerRequestText(sent?: boolean): string | undefined {
     return sent ? "已发送" : "未发送";
 }
 
-function AttemptCard({ attempt, modelName }: { attempt: GenerationTaskAttempt; modelName?: string }) {
+function AttemptCard({
+    attempt,
+    emphasizeError,
+    modelName,
+}: {
+    attempt: GenerationTaskAttempt;
+    emphasizeError: boolean;
+    modelName?: string;
+}) {
     return (
         <div className="flex min-w-0 flex-col gap-3 rounded-xl border border-[var(--td-component-stroke)] p-3">
             <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
@@ -390,19 +683,46 @@ function AttemptCard({ attempt, modelName }: { attempt: GenerationTaskAttempt; m
                 ])}
             />
             {attempt.errorCode || attempt.errorMessage ? (
-                <Alert
-                    maxLine={6}
-                    message={attempt.errorMessage?.trim() || "供应商未返回错误详情。"}
-                    theme="error"
-                    title={
-                        attempt.errorCode
-                            ? `${generationTaskErrorLabel(attempt.errorCode)}（${attempt.errorCode}）`
-                            : "尝试失败"
-                    }
-                />
+                emphasizeError ? (
+                    <Alert
+                        maxLine={6}
+                        message={attemptErrorMessage(attempt)}
+                        theme="error"
+                        title={attemptErrorLabel(attempt)}
+                    />
+                ) : (
+                    <div className="rounded-lg bg-[var(--td-bg-color-secondarycontainer)] p-2">
+                        <span className="text-xs font-medium">{attemptErrorLabel(attempt)}</span>
+                        <span className="mt-1 block text-xs break-words whitespace-pre-wrap text-[var(--td-text-color-secondary)]">
+                            {attemptErrorMessage(attempt)}
+                        </span>
+                    </div>
+                )
             ) : null}
         </div>
     );
+}
+
+function attemptErrorLabel(attempt: GenerationTaskAttempt): string {
+    const code = attempt.errorCode?.trim();
+
+    if (!code) {
+        return "尝试失败";
+    }
+
+    const label = generationTaskErrorLabel(code);
+
+    return label === code ? "尝试失败" : label;
+}
+
+function attemptErrorMessage(attempt: GenerationTaskAttempt): string {
+    const message = generationTaskErrorMessage(attempt.errorCode, attempt.errorMessage);
+
+    if (message.includes("{") || message.toLowerCase().includes('"error"')) {
+        return "尝试失败，请联系管理员排查。";
+    }
+
+    return message;
 }
 
 function ArchivedFileCard({ file }: { file: GenerationTaskArchivedFile }) {

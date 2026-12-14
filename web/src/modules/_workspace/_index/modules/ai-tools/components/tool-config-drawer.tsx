@@ -12,7 +12,6 @@ import {
     Form,
     InputNumber,
     Loading,
-    MessagePlugin,
     Progress,
     Select,
     Slider,
@@ -21,6 +20,7 @@ import {
     Upload,
 } from "tdesign-react";
 
+import { useMessagePrompt } from "@/hooks/ui/use-message-prompt";
 import { consoleErrorMessage } from "@/modules/_workspace/_console/composables/_errors";
 import {
     type VoiceProfile,
@@ -37,10 +37,12 @@ import {
     DANS_VOICE_PUBLIC_KEY,
 } from "@/modules/_workspace/_console/modules/dans/composables/_query-keys";
 import {
+    generationTaskErrorMessage,
     generationTaskProgress,
     generationTaskStatusLabel,
     generationTaskStatusTheme,
     isActiveGenerationTaskStatus,
+    isGenerationTaskSensitiveError,
 } from "@/modules/_workspace/_console/modules/dans/creation-tasks/composables/_task-status";
 import {
     conversationMessageFromAgent,
@@ -124,7 +126,7 @@ const TEXT_STATUS_LABELS: Record<string, string> = {
 
 // 工具参数全部收敛到表单模型，提交前再由保底函数做二次校验。
 export function ToolConfigDrawer({ onClose, tool }: ToolConfigDrawerProps) {
-    const prompt = MessagePlugin;
+    const prompt = useMessagePrompt();
     const queryClient = useQueryClient();
     const [form] = Form.useForm();
     const [selectedModelId, setSelectedModelId] = useState(tool.models[0]?.id ?? "");
@@ -276,7 +278,12 @@ export function ToolConfigDrawer({ onClose, tool }: ToolConfigDrawerProps) {
         }
         if (taskStatus === "failed") {
             terminalTaskRef.current = `${task.id}:${taskStatus}`;
-            void prompt.error(task.errorMessage?.trim() || "生成失败，请稍后重试。");
+            void prompt.error({
+                content: generationTaskErrorMessage(task.errorCode, task.errorMessage),
+                title: isGenerationTaskSensitiveError(task.errorCode, task.errorMessage)
+                    ? "输入包含敏感内容"
+                    : "生成失败",
+            });
             return;
         }
         if (taskStatus === "cancelled") {

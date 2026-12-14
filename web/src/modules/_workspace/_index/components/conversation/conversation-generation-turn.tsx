@@ -7,6 +7,7 @@ import { LoaderCircle, Sparkles } from "lucide-react";
 import { Avatar, Tag } from "tdesign-react";
 
 import {
+    generationTaskErrorMessage,
     generationTaskStatusLabel,
     generationTaskStatusTheme,
 } from "@/modules/_workspace/_console/modules/dans/creation-tasks/composables/_task-status";
@@ -24,6 +25,8 @@ type ConversationGenerationTurnProps = {
 export function ConversationGenerationTurn({ task }: ConversationGenerationTurnProps) {
     const succeeded = task.status === "succeeded";
     const active = isActiveGenerationTask(task);
+    const errorMessage =
+        task.errorCode || task.errorMessage ? generationTaskErrorMessage(task.errorCode, task.errorMessage) : undefined;
 
     return (
         <article className={styles.generationTurn}>
@@ -44,7 +47,7 @@ export function ConversationGenerationTurn({ task }: ConversationGenerationTurnP
                     </Tag>
                 </div>
                 <p className={styles.generationMeta}>任务 {task.id}</p>
-                {task.errorMessage ? <ConversationErrorNotice>{task.errorMessage}</ConversationErrorNotice> : null}
+                {errorMessage ? <ConversationErrorNotice>{errorMessage}</ConversationErrorNotice> : null}
                 {succeeded && task.id ? (
                     <div className={styles.generationResult}>
                         <CreateGenerationTiles tasks={[task]} />
