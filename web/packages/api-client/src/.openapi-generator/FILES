@@ -6,6 +6,7 @@ api/agent-project-v1alpha1-api.ts
 api/agent-run-v1alpha1-api.ts
 api/agent-session-v1alpha1-api.ts
 api/agent-template-v1alpha1-api.ts
+api/ai-capability-v1alpha1-api.ts
 api/ai-catalog-v1alpha1-api.ts
 api/ai-channel-capability-v1alpha1-api.ts
 api/ai-channel-model-v1alpha1-api.ts
@@ -30,9 +31,11 @@ api/catalog-entry-v1alpha1-api.ts
 api/config-map-v1alpha1-api.ts
 api/creation-content-v1alpha1-api.ts
 api/creation-voice-v1alpha1-api.ts
+api/dans-recommendation-v1alpha1-api.ts
 api/dans-v1alpha1-api.ts
 api/dashboard-v1alpha1-api.ts
 api/device-v1alpha1-api.ts
+api/document-v1alpha1-api.ts
 api/generation-task-v1alpha1-api.ts
 api/live-recording-v1alpha1-api.ts
 api/live-source-v1alpha1-api.ts
@@ -54,6 +57,7 @@ api/role-v1alpha1-api.ts
 api/sandbox-v1alpha1-api.ts
 api/secret-v1alpha1-api.ts
 api/setting-v1alpha1-api.ts
+api/share-v1alpha1-api.ts
 api/system-setup-v1alpha1-api.ts
 api/temp-role-binding-v1alpha1-api.ts
 api/two-factor-auth-v1alpha1-api.ts
@@ -87,6 +91,8 @@ models/agent-project.ts
 models/agent-run-event.ts
 models/agent-run-start-request.ts
 models/agent-run.ts
+models/agent-session-context-part.ts
+models/agent-session-context-view.ts
 models/agent-session-create-request.ts
 models/agent-session-page.ts
 models/agent-session-summary.ts
@@ -102,6 +108,9 @@ models/ai-anthropic-file.ts
 models/ai-audio-setting.ts
 models/ai-balance-info.ts
 models/ai-balance.ts
+models/ai-capability-descriptor.ts
+models/ai-capability-model-item.ts
+models/ai-capability-status-request.ts
 models/ai-catalog-item.ts
 models/ai-channel-create-request.ts
 models/ai-channel-model-create-request.ts
@@ -159,6 +168,7 @@ models/ai-music-generation-result.ts
 models/ai-ocr-page.ts
 models/ai-ocr-result.ts
 models/ai-ocr-usage.ts
+models/ai-official-model-item.ts
 models/ai-peak-window.ts
 models/ai-price-rule-create-request.ts
 models/ai-price-rule-update-request.ts
@@ -269,6 +279,8 @@ models/content-category-request.ts
 models/copy-operation.ts
 models/create-user-request.ts
 models/dans-overview.ts
+models/dans-recommendation-item.ts
+models/dans-recommendation-view.ts
 models/dashboard-insight.ts
 models/dashboard-metric.ts
 models/dashboard-overview.ts
@@ -276,6 +288,9 @@ models/device-list.ts
 models/device-spec.ts
 models/device-status.ts
 models/device.ts
+models/document-generate-request.ts
+models/document-generate-result.ts
+models/draft-create-request.ts
 models/explore-feed.ts
 models/explore-item.ts
 models/feishu-contact-page.ts
@@ -284,6 +299,9 @@ models/feishu-user-item.ts
 models/gateway.ts
 models/generation-task-attempt-view.ts
 models/generation-task-event.ts
+models/generation-task-failure-page.ts
+models/generation-task-failure-summary.ts
+models/generation-task-note-request.ts
 models/generation-task-page.ts
 models/generation-task-quote.ts
 models/generation-task-result-view.ts
@@ -361,6 +379,8 @@ models/personal-access-token-list.ts
 models/personal-access-token.ts
 models/policy-rule.ts
 models/public-key-response.ts
+models/public-share-media.ts
+models/public-share-view.ts
 models/recent-operation.ts
 models/refresh-request.ts
 models/refresh-result.ts
@@ -416,6 +436,9 @@ models/setting-list.ts
 models/setting-spec.ts
 models/setting.ts
 models/setup-request.ts
+models/share-create-request.ts
+models/share-creation.ts
+models/share-view.ts
 models/spec.ts
 models/status.ts
 models/subject.ts
@@ -423,6 +446,7 @@ models/temp-role-binding-list.ts
 models/temp-role-binding.ts
 models/template-draft-request.ts
 models/template-feed.ts
+models/template-owner-update-request.ts
 models/template.ts
 models/test-mail-request.ts
 models/test-operation.ts
@@ -451,6 +475,8 @@ models/user-spec.ts
 models/user-status.ts
 models/user-view.ts
 models/user.ts
+models/voice-preview-request.ts
+models/voice-preview-view.ts
 models/voice-profile-create-request.ts
 models/voice-profile-page.ts
 models/voice-profile-system-create-request.ts
@@ -459,6 +485,8 @@ models/voice-profile.ts
 models/webhook-list.ts
 models/webhook.ts
 models/work-page.ts
+models/work-publish-request.ts
+models/work-rename-request.ts
 models/work.ts
 models/workspace-menu-level.ts
 models/workspace-menu-operation.ts
