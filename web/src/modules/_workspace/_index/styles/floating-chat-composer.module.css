@@ -1789,6 +1789,79 @@
     white-space: nowrap;
 }
 
+.promptRiskNotice {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 0 18px 14px;
+    padding: 11px 13px;
+    border: 1px solid rgb(255 145 77 / 35%);
+    border-radius: 13px;
+    color: var(--composer-text);
+    background: rgb(255 154 92 / 8%);
+}
+
+.promptRiskHeader {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 8px;
+}
+
+.promptRiskTitle {
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 18px;
+}
+
+.promptRiskHint {
+    color: var(--composer-muted);
+    font-size: 12px;
+    line-height: 18px;
+}
+
+.promptRiskCategories {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.promptRiskSpans {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 6px;
+    color: var(--composer-muted);
+    font-size: 12px;
+    line-height: 18px;
+}
+
+.promptRiskSpan {
+    padding: 0 4px;
+    border-radius: 4px;
+    color: #9a3412;
+    background: rgb(255 145 77 / 18%);
+    font: inherit;
+}
+
+.promptRiskReason {
+    margin: 0;
+    color: var(--composer-muted);
+    font-size: 12px;
+    line-height: 18px;
+}
+
+.promptRiskActions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 6px;
+}
+
+.promptRiskActions :global(.t-button) {
+    height: 28px;
+    font-size: 12px;
+}
+
 @media (max-width: 1279px) {
     .modeButton:global(.t-button) {
         padding-inline: 6px;
@@ -1808,6 +1881,11 @@
 @media (max-width: 767px) {
     .theme {
         --composer-radius: 16px;
+    }
+
+    .promptRiskNotice {
+        margin: 0 12px 10px;
+        padding: 10px 11px;
     }
 
     .composerStageCollapsed,

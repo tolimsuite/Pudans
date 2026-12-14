@@ -50,6 +50,7 @@ import {
 } from "./composables/_create";
 import {
     CREATION_CATALOG_QUERY_KEY,
+    checkPromptRisk,
     creationSettings,
     getCreationCatalog,
     resolveCreationOperation,
@@ -438,6 +439,7 @@ export function CreateView() {
                         defaultMediaMode={mediaModes[0]}
                         modelsByMediaMode={modelsByMediaMode}
                         modelsLoading={catalogLoading}
+                        onCheckPromptRisk={checkPromptRisk}
                         onCreationReferenceApplied={clearCreationReference}
                         onSend={handleSend}
                         onTemplatePresetApplied={clearRemixPreset}
