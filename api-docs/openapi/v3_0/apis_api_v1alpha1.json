@@ -5702,6 +5702,27 @@
         ]
       }
     },
+    "/apis/api.pudans.tolim.cn/v1alpha1/generationtasks/-/failed": {
+      "get": {
+        "description": "List failed or cancelled generation tasks across the platform for troubleshooting.",
+        "operationId": "listFailedGenerationTasks",
+        "responses": {
+          "default": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/GenerationTaskFailurePage"
+                }
+              }
+            },
+            "description": "default response"
+          }
+        },
+        "tags": [
+          "GenerationTaskV1alpha1"
+        ]
+      }
+    },
     "/apis/api.pudans.tolim.cn/v1alpha1/generationtasks/-/mine": {
       "get": {
         "description": "List generation tasks owned by the current user and workspace.",
@@ -5858,6 +5879,37 @@
               "*/*": {
                 "schema": {
                   "$ref": "#/components/schemas/GenerationTaskSummary"
+                }
+              }
+            },
+            "description": "default response"
+          }
+        },
+        "tags": [
+          "GenerationTaskV1alpha1"
+        ]
+      }
+    },
+    "/apis/api.pudans.tolim.cn/v1alpha1/generationtasks/{name}/note": {
+      "put": {
+        "description": "Add, update or clear a failed task troubleshooting note, optionally sharing it with every task that has the same error code.",
+        "operationId": "updateGenerationTaskNote",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GenerationTaskNoteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/GenerationTaskFailureSummary"
                 }
               }
             },
@@ -15009,6 +15061,9 @@
             "type": "string",
             "format": "uuid"
           },
+          "coverUrl": {
+            "type": "string"
+          },
           "createdAt": {
             "type": "string",
             "format": "date-time"
@@ -15026,6 +15081,9 @@
           },
           "ownerId": {
             "type": "string"
+          },
+          "official": {
+            "type": "boolean"
           },
           "rules": {
             "type": "string"
@@ -23276,6 +23334,58 @@
             }
           },
           "nextCursor": {
+            "type": "string"
+          }
+        }
+      },
+      "GenerationTaskFailurePage": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GenerationTaskFailureSummary"
+            }
+          },
+          "nextCursor": {
+            "type": "string"
+          }
+        }
+      },
+      "GenerationTaskFailureSummary": {
+        "type": "object",
+        "properties": {
+          "adminNote": {
+            "type": "string"
+          },
+          "adminNoteSource": {
+            "type": "string",
+            "enum": [
+              "task",
+              "error-code"
+            ]
+          },
+          "adminNoteUpdatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "adminNoteUpdatedBy": {
+            "type": "string"
+          },
+          "task": {
+            "$ref": "#/components/schemas/GenerationTaskSummary"
+          }
+        }
+      },
+      "GenerationTaskNoteRequest": {
+        "type": "object",
+        "properties": {
+          "applyToSameError": {
+            "type": "boolean",
+            "default": false,
+            "description": "Apply the note to every failed task with the same error code."
+          },
+          "note": {
             "type": "string"
           }
         }

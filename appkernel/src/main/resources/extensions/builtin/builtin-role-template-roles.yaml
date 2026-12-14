@@ -81,6 +81,7 @@ metadata:
         "role-template-view-dans-agent-sandboxes",
         "role-template-view-dans-agent-memory",
         "role-template-view-dans-creation-tasks",
+        "role-template-edit-generation-task-notes",
         "role-template-force-cancel-generation-tasks",
         "role-template-view-dans-creation-assets",
         "role-template-view-dans-creation-content",

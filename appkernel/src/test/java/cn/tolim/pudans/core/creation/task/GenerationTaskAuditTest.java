@@ -99,6 +99,60 @@ class GenerationTaskAuditTest {
                 .containsEntry("errorCode", "ai-quota-release-failed");
     }
 
+    @Test
+    void providerFailureRecordsAttemptAndProviderContextWithoutPromptText() {
+        var task = task();
+        var attempt = new GenerationTask.Attempt(
+                UUID.randomUUID(),
+                task.id(),
+                2,
+                UUID.randomUUID(),
+                task.modelId(),
+                "provider-task-1",
+                "provider-request-1",
+                GenerationTask.AttemptStatus.FAILED,
+                "generation-input-sensitive",
+                "sensitive",
+                Instant.parse("2026-11-25T08:00:01Z"),
+                Instant.parse("2026-11-25T08:00:02Z"));
+        var record = new AuditRecord();
+        when(auditLog.newRecord(
+                        task.id().toString(), task.ownerId(), "GENERATION_TASK_PROVIDER_FAILURE"))
+                .thenReturn(record);
+
+        new GenerationTaskAudit(auditLog).providerFailure(
+                task, attempt, "dashscope", "generation-input-sensitive", true);
+
+        assertThat(record.getContext())
+                .containsEntry("taskId", task.id())
+                .containsEntry("provider", "dashscope")
+                .containsEntry("providerRequestSent", true)
+                .containsEntry("attemptNo", 2)
+                .containsEntry("providerRequestId", "provider-request-1")
+                .containsEntry("providerTaskId", "provider-task-1")
+                .doesNotContainKey("prompt")
+                .doesNotContainValue("secret prompt");
+    }
+
+    @Test
+    void localInputFailureUsesTheLocalAuditOperation() {
+        var task = task();
+        var record = new AuditRecord();
+        var code = "generation-input-asset-url-unavailable";
+        when(auditLog.newRecord(task.id().toString(), task.ownerId(), "GENERATION_TASK_LOCAL_FAILURE"))
+                .thenReturn(record);
+
+        new GenerationTaskAudit(auditLog).localFailure(task, code);
+
+        verify(auditLog).record(record);
+        assertThat(record.getResult()).isEqualTo("FAILURE");
+        assertThat(record.getContext())
+                .containsOnlyKeys("taskId", "modelId", "errorCode")
+                .containsEntry("taskId", task.id())
+                .containsEntry("modelId", task.modelId())
+                .containsEntry("errorCode", code);
+    }
+
     private static GenerationTask task() {
         return new GenerationTask(
                 UUID.randomUUID(),

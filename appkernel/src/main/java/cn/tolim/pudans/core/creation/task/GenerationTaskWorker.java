@@ -1,6 +1,7 @@
 package cn.tolim.pudans.core.creation.task;
 
 import cn.tolim.pudans.contract.creation.GenerationTask;
+import cn.tolim.pudans.core.creation.provider.ProviderFailureClassifier;
 import cn.tolim.pudans.infra.redis.ReactiveRedisTokenLease.TokenLease;
 import cn.tolim.pudans.infra.r2dbc.creation.GenerationTaskStore;
 import jakarta.annotation.PreDestroy;
@@ -216,6 +217,33 @@ public class GenerationTaskWorker {
         if (task.terminal()) {
             return queue.acknowledge(message.recordId());
         }
+        if (task.status() == GenerationTask.Status.RETRY_QUEUED) {
+            return tasks.latestAttempt(task.id()).flatMap(latest -> {
+                if (latest.isEmpty()) {
+                    return processWithAttemptBudget(message, task);
+                }
+                var attempt = latest.get();
+                var classification = ProviderFailureClassifier.classify(
+                        attempt.errorCode(),
+                        attempt.errorMessage(),
+                        null,
+                        null,
+                        ProviderFailureClassifier.Stage.RETRY);
+                // 本地输入失败可由用户修复配置后手动重试。
+                if (classification.retryable() || classification.kind() == ProviderFailureClassifier.Kind.LOCAL) {
+                    return processWithAttemptBudget(message, task);
+                }
+                return pipeline
+                        .terminate(task, classification.errorCode(), classification.errorMessage())
+                        .then(queue.deadLetter(
+                                message.recordId(), task.id(), "terminal-retry-blocked"));
+            });
+        }
+        return processWithAttemptBudget(message, task);
+    }
+
+    private Mono<Void> processWithAttemptBudget(
+            AiTaskQueue.Message message, GenerationTask task) {
         return store
                 .countAttempts(task.id())
                 .flatMap(count -> count >= GenerationTaskKeys.MAX_ATTEMPTS

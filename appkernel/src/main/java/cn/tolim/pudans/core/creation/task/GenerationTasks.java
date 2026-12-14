@@ -2,9 +2,13 @@ package cn.tolim.pudans.core.creation.task;
 
 import cn.tolim.pudans.contract.ai.AiQuotaReservation;
 import cn.tolim.pudans.contract.creation.CreationValues;
+import cn.tolim.pudans.contract.creation.GenerationErrorNote;
 import cn.tolim.pudans.contract.creation.GenerationTask;
+import cn.tolim.pudans.contract.creation.GenerationTaskNote;
 import cn.tolim.pudans.contract.creation.VoiceProfile;
 import cn.tolim.pudans.contract.creation.dto.GenerationTaskAttemptView;
+import cn.tolim.pudans.contract.creation.dto.GenerationTaskFailurePage;
+import cn.tolim.pudans.contract.creation.dto.GenerationTaskFailureSummary;
 import cn.tolim.pudans.contract.creation.dto.GenerationTaskPage;
 import cn.tolim.pudans.contract.creation.dto.GenerationTaskQuote;
 import cn.tolim.pudans.contract.creation.dto.GenerationTaskResultView;
@@ -17,6 +21,7 @@ import cn.tolim.pudans.core.ai.catalog.AiCapabilities;
 import cn.tolim.pudans.core.ai.quota.AiPricing;
 import cn.tolim.pudans.core.ai.quota.AiQuotas;
 import cn.tolim.pudans.core.creation.content.Voices;
+import cn.tolim.pudans.core.creation.provider.ProviderFailureClassifier;
 import cn.tolim.pudans.core.creation.provider.GenerationModelCatalog;
 import cn.tolim.pudans.core.creation.provider.GenerationModelProfile;
 import cn.tolim.pudans.core.creation.provider.GenerationParameterSchema;
@@ -40,6 +45,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -110,6 +116,15 @@ public class GenerationTasks {
 
     private static final int RESULT_BATCH_CONCURRENCY = 8;
 
+    private static final int NOTE_MAX_LENGTH = 2000;
+
+    private static final String NOTE_SOURCE_TASK = "task";
+
+    private static final String NOTE_SOURCE_ERROR_CODE = "error-code";
+
+    private static final String SENSITIVE_RETRY_MESSAGE =
+            "该提示词已被官方服务判定为不可用，请修改提示词或输入素材后重新生成。";
+
     private static final List<GenerationTask.Status> PROCESSING_EXPECTED = List.of(
             GenerationTask.Status.QUEUED,
             GenerationTask.Status.RETRY_QUEUED,
@@ -134,6 +149,8 @@ public class GenerationTasks {
     private final GenerationTaskEvents events;
 
     private final GenerationTaskCancellations cancellations;
+
+    private final GenerationSensitivePromptGuard sensitivePromptGuard;
 
     private final FileRecords fileRecords;
 
@@ -192,22 +209,23 @@ public class GenerationTasks {
                                 "generation-idempotency-key-conflict",
                                 "幂等键已被其他归属使用。")))
                 .switchIfEmpty(Mono.defer(() -> prepareQuote(identity, request)
-                        .flatMap(prepared -> reserve(
-                                        identity, roles, request, prepared.quote())
-                                .flatMap(reserved -> ensureParent(
-                                                identity, request.parentTaskId())
-                                        .then(Mono.defer(() -> insert(
-                                                identity,
-                                                request,
-                                                scopedKey,
-                                                reserved.taskId(),
-                                                prepared.mediaType(),
-                                                prepared.operation(),
-                                                prepared.settings(),
-                                                reserved.reservation().id())))
-                                        .onErrorResume(error -> releaseQuietly(
-                                                        reserved.reservation().id())
-                                                .then(Mono.error(error)))))));
+                        .flatMap(prepared -> assertPromptSubmissionAllowed(identity, request, prepared.provider())
+                                .then(Mono.defer(() -> reserve(
+                                                identity, roles, request, prepared.quote())
+                                        .flatMap(reserved -> ensureParent(
+                                                        identity, request.parentTaskId())
+                                                .then(Mono.defer(() -> insert(
+                                                        identity,
+                                                        request,
+                                                        scopedKey,
+                                                        reserved.taskId(),
+                                                        prepared.mediaType(),
+                                                        prepared.operation(),
+                                                        prepared.settings(),
+                                                        reserved.reservation().id())))
+                                                .onErrorResume(error -> releaseQuietly(
+                                                                reserved.reservation().id())
+                                                        .then(Mono.error(error)))))))));
     }
 
     // 只读报价复用启动校验链，不落库也不预占，供前端确认积分。
@@ -298,7 +316,8 @@ public class GenerationTasks {
                                                     operation,
                                                     settingsWithVoice,
                                                     units,
-                                                    quote));
+                                                    quote,
+                                                    profile.provider()));
                                 }));
                             });
                     });
@@ -428,6 +447,93 @@ public class GenerationTasks {
         return page(store.listAll(before, boundedLimit), boundedLimit);
     }
 
+    // 管理端异常任务列表读取失败或取消状态，并附带管理员排查备注。
+    public Mono<GenerationTaskFailurePage> listFailed(Instant before, int limit) {
+        var boundedLimit = boundedLimit(limit);
+        return store.listFailed(before, boundedLimit)
+                .collectList()
+                .flatMap(tasks -> {
+                    if (tasks.isEmpty()) {
+                        return Mono.just(new GenerationTaskFailurePage(List.of(), null));
+                    }
+                    var taskIds = tasks.stream().map(GenerationTask::id).toList();
+                    var errorCodes = tasks.stream()
+                            .map(GenerationTask::errorCode)
+                            .map(GenerationTasks::normalizeErrorCode)
+                            .filter(Objects::nonNull)
+                            .distinct()
+                            .toList();
+                    var errorNoteStream = errorCodes.isEmpty()
+                            ? Flux.<GenerationErrorNote>empty()
+                            : store.findErrorNotesByErrorCodes(errorCodes);
+                    return Mono.zip(
+                                    summaries(tasks),
+                                    store.findNotesByTaskIds(taskIds)
+                                            .collectMap(GenerationTaskNote::taskId),
+                                    errorNoteStream.collectMap(GenerationErrorNote::errorCode))
+                            .map(tuple -> {
+                                var taskNotes = tuple.getT2();
+                                var errorNotes = tuple.getT3();
+                                var items = tuple.getT1().stream()
+                                        .map(summary -> failureSummary(
+                                                summary,
+                                                taskNotes.get(summary.id()),
+                                                errorCodeNote(summary, errorNotes)))
+                                        .toList();
+                                var nextCursor = items.size() < boundedLimit
+                                        ? null
+                                        : items.get(items.size() - 1)
+                                                .task()
+                                                .createdAt()
+                                                .toString();
+                                return new GenerationTaskFailurePage(items, nextCursor);
+                            });
+                });
+    }
+
+    // 同类错误备注只维护一份模板，任务通过错误码在读取时继承。
+    public Mono<GenerationTaskFailureSummary> updateNote(
+            UUID taskId, String note, String updatedBy, boolean applyToSameError) {
+        var normalized = normalizeNote(note);
+        if (normalized != null && normalized.length() > NOTE_MAX_LENGTH) {
+            return Mono.error(noteTooLong());
+        }
+        return store.findById(taskId)
+                .switchIfEmpty(Mono.error(taskNotFound()))
+                .flatMap(task -> {
+                    if (task.status() != GenerationTask.Status.FAILED
+                            && task.status() != GenerationTask.Status.CANCELLED) {
+                        return Mono.error(noteNotAllowed());
+                    }
+                    var errorCode = normalizeErrorCode(task.errorCode());
+                    if (applyToSameError && errorCode == null) {
+                        return Mono.error(errorCodeRequired());
+                    }
+                    return summaries(List.of(task)).flatMap(items -> {
+                        var summary = items.getFirst();
+                        if (applyToSameError) {
+                            if (normalized == null) {
+                                return store.deleteErrorNote(errorCode)
+                                        .then(store.deleteNote(taskId))
+                                        .thenReturn(failureSummary(summary, null, null));
+                            }
+                            return store
+                                    .upsertErrorNote(errorCode, normalized, updatedBy, now())
+                                    .flatMap(saved -> store.deleteNote(taskId)
+                                            .thenReturn(failureSummary(summary, null, saved)));
+                        }
+                        if (normalized == null) {
+                            return store.deleteNote(taskId)
+                                    .then(findErrorCodeNote(task))
+                                    .map(inherited -> failureSummary(summary, null, inherited))
+                                    .defaultIfEmpty(failureSummary(summary, null, null));
+                        }
+                        return store.upsertNote(taskId, normalized, updatedBy, now())
+                                .map(saved -> failureSummary(summary, saved, null));
+                    });
+                });
+    }
+
     private Mono<GenerationTaskPage> page(Flux<GenerationTask> tasks, int boundedLimit) {
         return tasks.collectList()
                 .flatMap(this::summaries)
@@ -441,6 +547,48 @@ public class GenerationTasks {
 
     private static int boundedLimit(int limit) {
         return Math.max(1, Math.min(limit, 100));
+    }
+
+    private static String normalizeNote(String note) {
+        return StringUtils.hasText(note) ? note.trim() : null;
+    }
+
+    private static String normalizeErrorCode(String errorCode) {
+        return StringUtils.hasText(errorCode) ? errorCode.trim().toLowerCase(Locale.ROOT) : null;
+    }
+
+    private Mono<GenerationErrorNote> findErrorCodeNote(GenerationTask task) {
+        var errorCode = normalizeErrorCode(task.errorCode());
+        if (errorCode == null) {
+            return Mono.empty();
+        }
+        return store.findErrorNotesByErrorCodes(List.of(errorCode)).next();
+    }
+
+    private static GenerationErrorNote errorCodeNote(
+            GenerationTaskSummary summary, Map<String, GenerationErrorNote> notes) {
+        var errorCode = normalizeErrorCode(summary.errorCode());
+        return errorCode == null ? null : notes.get(errorCode);
+    }
+
+    private static GenerationTaskFailureSummary failureSummary(
+            GenerationTaskSummary summary,
+            GenerationTaskNote taskNote,
+            GenerationErrorNote errorNote) {
+        if (taskNote != null) {
+            return new GenerationTaskFailureSummary(
+                    summary, taskNote.note(), taskNote.updatedBy(), taskNote.updatedAt(), NOTE_SOURCE_TASK);
+        }
+        if (errorNote != null) {
+            return new GenerationTaskFailureSummary(
+                    summary,
+                    errorNote.note(),
+                    errorNote.updatedBy(),
+                    errorNote.updatedAt(),
+                    NOTE_SOURCE_ERROR_CODE);
+        }
+        return new GenerationTaskFailureSummary(
+                summary, null, null, null, null);
     }
 
     public Mono<GenerationTaskStatusView> status(RequestIdentity identity, UUID taskId) {
@@ -586,8 +734,10 @@ public class GenerationTasks {
             if (modeError != null) {
                 return Mono.error(modeError);
             }
-            return validateAssetOwnership(identity, task.inputAssetIds(), task.parentAssetId())
-                    .then(Mono.defer(() -> retryAfterAssetCheck(task, roles)));
+            return rejectForbiddenRetry(task)
+                    .then(Mono.defer(() -> validateAssetOwnership(
+                                    identity, task.inputAssetIds(), task.parentAssetId())
+                            .then(Mono.defer(() -> retryAfterAssetCheck(task, roles)))));
         });
     }
 
@@ -693,6 +843,32 @@ public class GenerationTasks {
                         providerTaskId,
                         now())
                 .flatMap(this::releaseQuietly);
+    }
+
+    // 可重试的供应商故障回到重试队列，保留原预占并让 worker 创建下一次 attempt。
+    Mono<GenerationTask> scheduleRetry(
+            UUID taskId,
+            UUID attemptId,
+            String errorCode,
+            String errorMessage,
+            String providerTaskId) {
+        return store.retryAfterFailure(
+                taskId,
+                attemptId,
+                PROCESSING_EXPECTED,
+                errorCode,
+                errorMessage,
+                providerTaskId,
+                now());
+    }
+
+    // 官方确认敏感后记录短期同提示词保护，不覆盖任务失败结果。
+    Mono<Void> markSensitivePrompt(GenerationTask task, String provider) {
+        if (task == null
+                || !ProviderFailureClassifier.sensitiveInput(task.errorCode(), task.errorMessage())) {
+            return Mono.empty();
+        }
+        return sensitivePromptGuard.mark(task, provider);
     }
 
     // 供应商侧已取消时同步本地状态并释放配额。
@@ -1528,6 +1704,43 @@ public class GenerationTasks {
                 identity.ownerId() + '\0' + identity.workspaceId() + '\0' + idempotencyKey);
     }
 
+    private Mono<Void> assertPromptSubmissionAllowed(
+            RequestIdentity identity, GenerationTaskStartRequest request, String provider) {
+        return sensitivePromptGuard
+                .blocked(identity, request, provider)
+                .flatMap(blocked -> blocked
+                        ? Mono.error(new ApiException(
+                                HttpStatus.CONFLICT,
+                                "generation-sensitive-prompt-forbidden",
+                                SENSITIVE_RETRY_MESSAGE))
+                        : Mono.empty());
+    }
+
+    private Mono<Void> rejectForbiddenRetry(GenerationTask task) {
+        if (ProviderFailureClassifier.sensitiveInput(task.errorCode(), task.errorMessage())) {
+            return Mono.error(new ApiException(
+                    HttpStatus.CONFLICT,
+                    "generation-sensitive-retry-forbidden",
+                    SENSITIVE_RETRY_MESSAGE));
+        }
+        return latestAttempt(task.id()).flatMap(attempt -> {
+            if (taskSensitive(task, attempt.orElse(null))) {
+                return Mono.error(new ApiException(
+                        HttpStatus.CONFLICT,
+                        "generation-sensitive-retry-forbidden",
+                        SENSITIVE_RETRY_MESSAGE));
+            }
+            return Mono.empty();
+        });
+    }
+
+    private static boolean taskSensitive(GenerationTask task, GenerationTask.Attempt attempt) {
+        return ProviderFailureClassifier.sensitiveInput(task.errorCode(), task.errorMessage())
+                || (attempt != null
+                        && ProviderFailureClassifier.sensitiveInput(
+                                attempt.errorCode(), attempt.errorMessage()));
+    }
+
     // 列表和详情统一补齐用户、模型与工作区展示名，查询失败不阻断任务读取。
     private Mono<List<GenerationTaskSummary>> summaries(List<GenerationTask> tasks) {
         if (tasks.isEmpty()) {
@@ -1722,7 +1935,8 @@ public class GenerationTasks {
             GenerationTask.Operation operation,
             Map<String, Object> settings,
             Map<String, BigDecimal> units,
-            AiPricing.UnitPriceQuote quote) {}
+            AiPricing.UnitPriceQuote quote,
+            String provider) {}
 
     private static ApiException catalogMissing() {
         return new ApiException(
@@ -1760,5 +1974,26 @@ public class GenerationTasks {
     private static ApiException taskNotFound() {
         return new ApiException(
                 HttpStatus.NOT_FOUND, "generation-task-not-found", "生成任务不存在。");
+    }
+
+    private static ApiException noteNotAllowed() {
+        return new ApiException(
+                HttpStatus.CONFLICT,
+                "generation-task-note-not-allowed",
+                "只能为失败或已取消任务维护排查备注。");
+    }
+
+    private static ApiException noteTooLong() {
+        return new ApiException(
+                HttpStatus.BAD_REQUEST,
+                "generation-task-note-too-long",
+                "排查备注不能超过 2000 个字符。");
+    }
+
+    private static ApiException errorCodeRequired() {
+        return new ApiException(
+                HttpStatus.BAD_REQUEST,
+                "generation-task-error-code-required",
+                "当前任务没有错误码，无法同步为同类错误备注。");
     }
 }
