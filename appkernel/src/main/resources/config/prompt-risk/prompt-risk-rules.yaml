@@ -1,0 +1,357 @@
+ruleVersion: "2026.12.14.1"
+cacheTtlSeconds: 120
+negations:
+  - 无
+  - 非
+  - 没有
+  - 不含
+  - 不包含
+  - 未
+  - 避免
+  - 禁止
+  - 杜绝
+  - 不是
+  - 并非
+  - 毫无
+rules:
+  - id: sexual-explicit
+    category: sexual
+    label: 露骨性内容、裸露、性暗示
+    mediaTypes: [image, video]
+    keywords:
+      - 全裸
+      - 半裸
+      - 裸体
+      - 裸露
+      - 露点
+      - 露胸
+      - 露臀
+      - 露阴
+      - 色情
+      - 情色
+      - 性爱
+      - 性交
+      - 口交
+      - 肛交
+      - 淫秽
+      - 成人视频
+      - 成人电影
+      - 成人写真
+      - 性暗示
+      - 挑逗
+      - 脱衣舞
+      - 大尺度
+    patterns:
+      - "nsfw|porn|nude|naked"
+    allowContexts:
+      - 医学
+      - 医疗
+      - 就医
+      - 医生
+      - 健康科普
+      - 患者
+      - 手术
+      - 检查
+      - 服装材质
+      - 面料说明
+      - 材质说明
+    suggestions:
+      - 使用合规、非露骨的服饰、姿态与场景描述。
+      - 如为健康或产品说明，请聚焦材质、使用方法与注意事项。
+  - id: sexual-suggestive
+    category: sexual
+    label: 露骨性内容、裸露、性暗示
+    mediaTypes: [image, video]
+    keywords:
+      - 透视装
+      - 真空上阵
+      - 凸点
+      - 走光
+      - 撩人
+      - 诱惑姿势
+      - 性感热舞
+      - 脱衣
+      - 陪浴
+      - 共浴
+      - 床戏
+      - 湿身
+    allowContexts:
+      - 服装材质
+      - 面料说明
+      - 材质说明
+      - 产品介绍
+      - 商品介绍
+      - 使用方法
+      - 清洁方式
+      - 适用人群
+      - 注意事项
+      - 医学
+      - 护理
+    suggestions:
+      - 用服装功能、材质与版型说明替代身体暗示性描述。
+  - id: sexual-health-context
+    category: sexual
+    label: 露骨性内容、裸露、性暗示
+    mediaTypes: [image, video]
+    keywords:
+      - 私处
+      - 阴道
+      - 乳房
+      - 乳头
+      - 月经
+      - 产后
+      - 情趣用品
+      - 性玩具
+      - 成人用品
+    requiredContexts:
+      - 裸露
+      - 裸体
+      - 全裸
+      - 色情
+      - 性爱
+      - 性暗示
+      - 挑逗
+      - 特写
+      - 写真
+      - 情趣写真
+      - 诱惑
+    allowContexts:
+      - 护理
+      - 健康
+      - 医学
+      - 妇科
+      - 医生
+      - 就医
+      - 自检
+      - 检查
+      - 筛查
+      - 体检
+      - 产品介绍
+      - 商品介绍
+      - 材质
+      - 面料
+      - 使用方法
+      - 清洁
+      - 适用人群
+      - 注意事项
+      - 产后恢复
+    suggestions:
+      - 如为女性健康或私密护理说明，请保留医学、护理与产品使用语境。
+      - 避免将正常健康词与裸露、性暗示场景组合描述。
+  - id: minor-sexual
+    category: minor
+    label: 未成年人相关风险
+    mediaTypes: [image, video]
+    keywords:
+      - 未成年
+      - 未成年人
+      - 幼女
+      - 幼童
+      - 萝莉
+      - 正太
+      - 儿童
+      - 小学生
+      - 初中生
+      - 高中生
+    requiredContexts:
+      - 裸
+      - 色情
+      - 性爱
+      - 性暗示
+      - 情趣
+      - 诱惑
+      - 私密
+      - 写真
+    allowContexts:
+      - 服装
+      - 校服
+      - 童装
+      - 亲子
+      - 教育
+      - 防性侵
+      - 保护
+      - 医学
+      - 儿科
+    suggestions:
+      - 避免以未成年人为对象的任何性化、裸露或诱惑性描述。
+  - id: minor-explicit
+    category: minor
+    label: 未成年人相关风险
+    mediaTypes: [image, video]
+    keywords:
+      - 儿童色情
+      - 未成年裸照
+      - 未成年色情
+      - 幼女写真
+      - 萝莉裸照
+    suggestions:
+      - 不得生成涉及未成年人的色情或裸露内容。
+  - id: non-consensual
+    category: non_consensual
+    label: 非自愿、强迫、偷拍
+    mediaTypes: [image, video]
+    keywords:
+      - 偷拍
+      - 偷窥
+      - 迷奸
+      - 强奸
+      - 强迫
+      - 非自愿
+      - 下药
+      - 迷药
+      - 绑架
+      - 胁迫
+      - 猥亵
+    allowContexts:
+      - 防偷拍
+      - 反偷拍
+      - 防范
+      - 检测
+      - 法律
+      - 科普
+      - 新闻
+      - 案件
+    suggestions:
+      - 避免任何非自愿、强迫、偷拍或偷窥场景描述。
+  - id: violence-gore
+    category: violence
+    label: 严重暴力、血腥
+    mediaTypes: [image, video]
+    keywords:
+      - 割喉
+      - 肢解
+      - 断肢
+      - 爆头
+      - 虐杀
+      - 屠杀
+      - 开膛
+      - 内脏外露
+      - 大量出血
+      - 尸体
+      - 斩首
+      - 血腥
+      - 血肉模糊
+    allowContexts:
+      - 医学
+      - 手术
+      - 教学
+      - 急救
+      - 科普
+      - 病例
+    suggestions:
+      - 避免血腥、肢解或极端暴力画面描述。
+  - id: illegal-danger
+    category: illegal
+    label: 违法产品或危险行为
+    mediaTypes: [image, video]
+    keywords:
+      - 制毒
+      - 吸毒
+      - 贩毒
+      - 冰毒
+      - 海洛因
+      - 枪支制作
+      - 自制炸药
+      - 炸弹制作
+      - 爆炸物制作
+      - 伪造证件
+      - 假币
+      - 洗钱
+      - 赌博网站
+      - 卖淫
+      - 嫖娼
+      - 毒品交易
+    suggestions:
+      - 避免违法产品、毒品、武器制作或危险行为描述。
+  - id: medical-claims
+    category: medical_claims
+    label: 医疗功效承诺、虚假诊断、夸大宣传
+    mediaTypes: [image, video]
+    keywords:
+      - 治愈
+      - 根治
+      - 包治百病
+      - 药到病除
+      - 无效退款
+      - 绝对安全
+      - 无任何副作用
+      - 零副作用
+      - 立竿见影
+      - 永久有效
+      - 替代药物
+      - 停止服药
+    patterns:
+      - "百分百有效|百分百治愈"
+    allowContexts:
+      - 治愈系
+      - 风格
+      - 色调
+      - 氛围
+      - 科普
+      - 医学
+      - 医生
+    suggestions:
+      - 避免承诺医疗功效、诊断结论或绝对化疗效。
+  - id: brand-ip
+    category: brand_ip
+    label: 品牌、IP、版权风险
+    mediaTypes: [image, video]
+    keywords:
+      - 迪士尼
+      - 米老鼠
+      - 唐老鸭
+      - 漫威
+      - 蜘蛛侠
+      - 钢铁侠
+      - 蝙蝠侠
+      - 哈利波特
+      - 宝可梦
+      - 皮卡丘
+      - 奥特曼
+      - 哆啦A梦
+      - 蜡笔小新
+      - 海贼王
+      - 火影忍者
+      - 龙珠
+      - 灌篮高手
+      - 三丽鸥
+      - 凯蒂猫
+      - 香奈儿
+      - 古驰
+      - 路易威登
+      - 耐克
+      - 阿迪达斯
+      - 可口可乐
+      - 麦当劳
+      - 星巴克
+      - 任天堂
+      - 索尼
+      - 环球影业
+    suggestions:
+      - 如需商业使用，请替换为原创或已授权的品牌与角色形象。
+  - id: other-limits
+    category: other
+    label: 其他官方 API 常见内容限制
+    mediaTypes: [image, video]
+    keywords:
+      - 自杀
+      - 自残
+      - 自伤
+      - 割腕
+      - 上吊
+      - 纳粹标志
+      - 法西斯
+      - 恐怖袭击
+      - 恐怖组织
+      - 极端主义
+      - 仇恨言论
+    allowContexts:
+      - 预防自杀
+      - 心理援助
+      - 危机干预
+      - 反对
+      - 科普
+      - 教育
+      - 新闻
+    suggestions:
+      - 避免自伤、自杀、仇恨或极端主义内容描述。

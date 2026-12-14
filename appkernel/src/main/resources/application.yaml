@@ -62,6 +62,8 @@ spring:
 
 pudans:
   work-dir: ${PUDANS_WORK_DIR:${user.home}/.pudans}
+  creation:
+    sensitive-retry-guard-ttl: ${PUDANS_SENSITIVE_RETRY_GUARD_TTL:30m}
   memory:
     reme:
       enabled: ${REME_MEMORY_ENABLED:false}

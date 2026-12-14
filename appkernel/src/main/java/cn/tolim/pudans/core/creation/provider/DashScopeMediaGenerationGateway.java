@@ -23,6 +23,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.core.io.buffer.DataBufferLimitException;
 import org.springframework.core.io.buffer.DefaultDataBufferFactory;
@@ -32,6 +33,7 @@ import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 @Component
+@Slf4j
 @RequiredArgsConstructor
 public class DashScopeMediaGenerationGateway implements MediaGenerationGateway {
 
@@ -630,9 +632,9 @@ public class DashScopeMediaGenerationGateway implements MediaGenerationGateway {
                     return switch (kind) {
                         case "image" -> imageDataUrl(asset)
                                 .map(url -> new DashScopeMediaClient.Media("reference_image", url));
-                        case "video" -> inputSourceUrl(asset, index)
+                        case "video" -> inputSourceUrl(request.taskId(), asset, index)
                                 .map(url -> new DashScopeMediaClient.Media("reference_video", url));
-                        case "audio" -> inputSourceUrl(asset, index)
+                        case "audio" -> inputSourceUrl(request.taskId(), asset, index)
                                 .map(url -> new DashScopeMediaClient.Media("reference_audio", url));
                         default -> Mono.error(localFailure(
                                 "generation-input-asset-invalid", "输入资产类型不受支持。"));
@@ -652,10 +654,16 @@ public class DashScopeMediaGenerationGateway implements MediaGenerationGateway {
     }
 
     // 视频与音频素材需要供应商可访问的短期直链，缺失时明确失败。
-    private Mono<String> inputSourceUrl(cn.tolim.pudans.contract.creation.Asset asset, int index) {
+    private Mono<String> inputSourceUrl(
+            UUID taskId, cn.tolim.pudans.contract.creation.Asset asset, int index) {
         if (!StringUtils.hasText(asset.storageFileId())) {
+            log.warn(
+                    "生成任务输入素材地址不可用：task={} asset={} storageFileId={} presigned=false reason=storage-file-id-missing",
+                    taskId,
+                    asset.id(),
+                    asset.storageFileId());
             return Mono.error(localFailure(
-                    "generation-input-asset-url-unavailable", "输入素材缺少可访问的存储地址。"));
+                    INPUT_ASSET_URL_UNAVAILABLE_CODE, INPUT_ASSET_URL_UNAVAILABLE_MESSAGE));
         }
         var displayName = StringUtils.hasText(asset.name())
                 ? asset.name()
@@ -666,9 +674,21 @@ public class DashScopeMediaGenerationGateway implements MediaGenerationGateway {
                         new StorageSourceOptions(true, displayName, INPUT_SOURCE_TTL))
                 .filter(source -> source != null && source.url() != null)
                 .map(source -> source.url().toString())
-                .switchIfEmpty(Mono.error(localFailure(
-                        "generation-input-asset-url-unavailable",
-                        "输入素材无法生成供应商可访问的地址，请检查站点地址是否为公网 HTTP(S) 地址。")));
+                .doOnError(error -> log.warn(
+                        "生成任务输入素材地址生成失败：task={} asset={} storageFileId={} presigned=false reason={}",
+                        taskId,
+                        asset.id(),
+                        asset.storageFileId(),
+                        error.getClass().getSimpleName()))
+                .switchIfEmpty(Mono.defer(() -> {
+                    log.warn(
+                            "生成任务输入素材地址不可用：task={} asset={} storageFileId={} presigned=false reason=source-url-empty",
+                            taskId,
+                            asset.id(),
+                            asset.storageFileId());
+                    return Mono.error(localFailure(
+                            INPUT_ASSET_URL_UNAVAILABLE_CODE, INPUT_ASSET_URL_UNAVAILABLE_MESSAGE));
+                }));
     }
 
     // 语音仅支持非流式 wav，流式参数直接拒绝以免返回不完整音频。

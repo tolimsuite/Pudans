@@ -578,6 +578,28 @@ class DashScopeMediaGenerationGatewayTest {
     }
 
     @Test
+    void rejectsVideoReferenceWithoutAStorageFileBeforeCallingTheProvider() {
+        var videoAsset = asset("video", null, "video/mp4");
+        when(assets.findOwned(eq(videoAsset.id()), any())).thenReturn(Mono.just(videoAsset));
+
+        StepVerifier.create(mediaGateway.submit(request(
+                        GenerationTask.MediaType.VIDEO,
+                        GenerationTask.Operation.REFERENCE,
+                        "happywan-prime",
+                        Map.of("resolution", "720P", "duration", 5),
+                        List.of(videoAsset.id().toString()))))
+                .expectErrorSatisfies(error -> {
+                    var failure = failure(error);
+                    assertThat(failure.code())
+                            .isEqualTo(MediaGenerationGateway.INPUT_ASSET_URL_UNAVAILABLE_CODE);
+                    assertThat(failure.requestSent()).isFalse();
+                })
+                .verify();
+
+        verifyNoInteractions(storageTransfer, client);
+    }
+
+    @Test
     void submitsVideoAndMapsTheProviderTaskState() {
         when(channels.findById(CHANNEL_ID)).thenReturn(Mono.just(channel));
         when(secrets.resolve(channel)).thenReturn(Mono.just(CREDENTIALS));
