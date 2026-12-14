@@ -15,6 +15,11 @@ public interface MediaGenerationGateway {
 
     String RATE_LIMITED_MESSAGE = "供应商当前请求过于频繁，请稍后重试。";
 
+    String INPUT_ASSET_URL_UNAVAILABLE_CODE = "generation-input-asset-url-unavailable";
+
+    String INPUT_ASSET_URL_UNAVAILABLE_MESSAGE =
+            "输入素材无法生成官方服务可访问的地址，请检查素材是否有效、站点地址是否为公网 HTTP(S) 地址，以及存储策略是否支持官方拉取。";
+
     // 供应商标识必须与模型目录中的 provider 一致。
     String provider();
 

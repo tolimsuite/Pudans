@@ -36,6 +36,7 @@ class GenerationRoleTemplateRulesTest {
         var role = "role-template-manage-generation-tasks";
         assertAllowed(role, HttpMethod.POST, API_PREFIX + "/generationtasks/-/quote");
         assertAllowed(role, HttpMethod.POST, API_PREFIX + "/generationtasks/-/start");
+        assertAllowed(role, HttpMethod.POST, API_PREFIX + "/generationtasks/-/prompt-check");
         assertAllowed(role, HttpMethod.POST, API_PREFIX + "/generationtasks/task-a/cancel");
         assertAllowed(role, HttpMethod.POST, API_PREFIX + "/generationtasks/task-a/-/retry");
         assertDenied(role, HttpMethod.POST, API_PREFIX + "/generationtasks/task-a/events");

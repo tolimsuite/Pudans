@@ -966,7 +966,9 @@ class MiniMaxMediaGenerationGatewayTest {
                         List.of(videoId.toString()),
                         Map.of())))
                 .expectErrorSatisfies(error -> assertFailure(
-                        error, "generation-input-asset-url-unavailable", "供应商可访问的地址"))
+                        error,
+                        MediaGenerationGateway.INPUT_ASSET_URL_UNAVAILABLE_CODE,
+                        "官方服务可访问的地址"))
                 .verify();
         StepVerifier.create(mediaGateway.submit(request(
                         GenerationTask.MediaType.VIDEO,
@@ -974,7 +976,9 @@ class MiniMaxMediaGenerationGatewayTest {
                         List.of(audioId.toString()),
                         Map.of())))
                 .expectErrorSatisfies(error -> assertFailure(
-                        error, "generation-input-asset-url-unavailable", "供应商可访问的地址"))
+                        error,
+                        MediaGenerationGateway.INPUT_ASSET_URL_UNAVAILABLE_CODE,
+                        "官方服务可访问的地址"))
                 .verify();
         StepVerifier.create(mediaGateway.submit(request(
                         GenerationTask.MediaType.VIDEO,
@@ -982,10 +986,34 @@ class MiniMaxMediaGenerationGatewayTest {
                         List.of(inlineId.toString()),
                         Map.of())))
                 .expectErrorSatisfies(error -> assertFailure(
-                        error, "generation-input-asset-url-unavailable", "供应商可访问的地址"))
+                        error,
+                        MediaGenerationGateway.INPUT_ASSET_URL_UNAVAILABLE_CODE,
+                        "官方服务可访问的地址"))
                 .verify();
 
         verifyNoInteractions(gateway);
+    }
+
+    @Test
+    void rejectsReferenceMediaWithoutAStorageFileBeforeCallingTheProvider() {
+        var videoId = UUID.randomUUID();
+        when(channels.findById(CHANNEL_ID)).thenReturn(Mono.just(channel));
+        when(secrets.resolve(channel)).thenReturn(Mono.just(CREDENTIALS));
+        when(assets.findOwned(videoId, identity())).thenReturn(Mono.just(
+                asset(videoId, "video", null, "video/mp4", "clip.mp4")));
+
+        StepVerifier.create(mediaGateway.submit(request(
+                        GenerationTask.MediaType.VIDEO,
+                        GenerationTask.Operation.REFERENCE,
+                        List.of(videoId.toString()),
+                        Map.of())))
+                .expectErrorSatisfies(error -> assertFailure(
+                        error,
+                        MediaGenerationGateway.INPUT_ASSET_URL_UNAVAILABLE_CODE,
+                        "输入素材无法生成官方服务可访问的地址"))
+                .verify();
+
+        verifyNoInteractions(gateway, storageTransfer);
     }
 
     @Test

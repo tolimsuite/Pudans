@@ -33,6 +33,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.core.io.buffer.DefaultDataBufferFactory;
 import org.springframework.stereotype.Component;
@@ -42,6 +43,7 @@ import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
 
 @Component
+@Slf4j
 @RequiredArgsConstructor
 public class MiniMaxMediaGenerationGateway implements MediaGenerationGateway {
 
@@ -461,22 +463,24 @@ public class MiniMaxMediaGenerationGateway implements MediaGenerationGateway {
         var identity = new RequestIdentity(request.ownerId(), request.workspaceId());
         return Flux.range(0, ids.size())
                 .concatMap(index -> inputAsset(
-                        ids.get(index), identity, allowedKinds, invalidMessage, index))
+                        ids.get(index), request.taskId(), identity, allowedKinds, invalidMessage, index))
                 .collectList();
     }
 
     private Mono<InputAsset> inputAsset(
             String assetId,
+            UUID taskId,
             RequestIdentity identity,
             Set<String> allowedKinds,
             String invalidMessage,
             int index) {
         return findInputAsset(assetId, identity)
-                .flatMap(asset -> mediaInput(asset, allowedKinds, invalidMessage, index));
+                .flatMap(asset -> mediaInput(asset, taskId, allowedKinds, invalidMessage, index));
     }
 
     private Mono<InputAsset> mediaInput(
             cn.tolim.pudans.contract.creation.Asset asset,
+            UUID taskId,
             Set<String> allowedKinds,
             String invalidMessage,
             int index) {
@@ -491,9 +495,9 @@ public class MiniMaxMediaGenerationGateway implements MediaGenerationGateway {
         return switch (kind) {
             case KIND_IMAGE -> imageInput(asset, contentType);
             case KIND_VIDEO -> sourceInput(
-                    asset, kind, contentType, VIDEO_INPUT_TYPES, name);
+                    asset, taskId, kind, contentType, VIDEO_INPUT_TYPES, name);
             case KIND_AUDIO -> sourceInput(
-                    asset, kind, contentType, AUDIO_INPUT_TYPES, name);
+                    asset, taskId, kind, contentType, AUDIO_INPUT_TYPES, name);
             default -> Mono.error(localFailure(
                     "generation-input-asset-invalid", invalidMessage));
         };
@@ -518,6 +522,7 @@ public class MiniMaxMediaGenerationGateway implements MediaGenerationGateway {
     // 视频与音频必须使用供应商可访问的短期直链，缺失时明确失败。
     private Mono<InputAsset> sourceInput(
             cn.tolim.pudans.contract.creation.Asset asset,
+            UUID taskId,
             String kind,
             String contentType,
             Set<String> allowedTypes,
@@ -528,8 +533,13 @@ public class MiniMaxMediaGenerationGateway implements MediaGenerationGateway {
                     KIND_VIDEO.equals(kind) ? "输入视频格式不受支持。" : "输入音频格式不受支持。"));
         }
         if (!StringUtils.hasText(asset.storageFileId())) {
+            log.warn(
+                    "生成任务输入素材地址不可用：task={} asset={} storageFileId={} presigned=false reason=storage-file-id-missing",
+                    taskId,
+                    asset.id(),
+                    asset.storageFileId());
             return Mono.error(localFailure(
-                    "generation-input-asset-url-unavailable", "输入素材缺少可访问的存储地址。"));
+                    INPUT_ASSET_URL_UNAVAILABLE_CODE, INPUT_ASSET_URL_UNAVAILABLE_MESSAGE));
         }
         return storageTransfer
                 .providerSourceUrl(
@@ -538,9 +548,21 @@ public class MiniMaxMediaGenerationGateway implements MediaGenerationGateway {
                 .filter(source -> source != null && source.url() != null)
                 .map(source -> source.url().toString())
                 .filter(url -> StringUtils.hasText(url) && !url.startsWith("data:"))
-                .switchIfEmpty(Mono.error(localFailure(
-                        "generation-input-asset-url-unavailable",
-                        "输入素材无法生成供应商可访问的地址，请检查站点地址是否为公网 HTTP(S) 地址。")))
+                .doOnError(error -> log.warn(
+                        "生成任务输入素材地址生成失败：task={} asset={} storageFileId={} presigned=false reason={}",
+                        taskId,
+                        asset.id(),
+                        asset.storageFileId(),
+                        error.getClass().getSimpleName()))
+                .switchIfEmpty(Mono.defer(() -> {
+                    log.warn(
+                            "生成任务输入素材地址不可用：task={} asset={} storageFileId={} presigned=false reason=source-url-empty",
+                            taskId,
+                            asset.id(),
+                            asset.storageFileId());
+                    return Mono.error(localFailure(
+                            INPUT_ASSET_URL_UNAVAILABLE_CODE, INPUT_ASSET_URL_UNAVAILABLE_MESSAGE));
+                }))
                 .map(url -> new InputAsset(kind, url));
     }
 
