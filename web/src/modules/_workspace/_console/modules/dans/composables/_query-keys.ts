@@ -34,6 +34,8 @@ export const AGENT_MY_SANDBOXES_KEY = ["dans", "agent", "my-sandboxes"] as const
 
 export const DANS_CREATION_TASKS_KEY = ["dans", "creation", "generation-tasks"] as const;
 
+export const DANS_FAILED_CREATION_TASKS_KEY = ["dans", "creation", "failed-generation-tasks"] as const;
+
 export const DANS_MY_CREATION_TASKS_KEY = ["dans", "creation", "my-generation-tasks"] as const;
 
 export const DANS_CREATION_ASSETS_KEY = ["dans", "creation", "assets"] as const;

@@ -306,6 +306,28 @@ export type GenerationTask = {
     workspaceName?: string;
 };
 
+export type GenerationTaskNoteSource = "task" | "error-code";
+
+export type FailedGenerationTask = GenerationTask & {
+    adminNote?: string;
+    adminNoteSource?: GenerationTaskNoteSource;
+    adminNoteUpdatedAt?: string;
+    adminNoteUpdatedBy?: string;
+};
+
+type GenerationTaskFailureSummary = {
+    adminNote?: string;
+    adminNoteSource?: GenerationTaskNoteSource;
+    adminNoteUpdatedAt?: string;
+    adminNoteUpdatedBy?: string;
+    task: GenerationTask;
+};
+
+type GenerationTaskFailurePage = {
+    items?: GenerationTaskFailureSummary[];
+    nextCursor?: string;
+};
+
 export type GenerationTaskAttempt = {
     attemptNo?: number;
     channelId?: string;
@@ -535,6 +557,7 @@ export type TemplateCreateInput = {
 export type Activity = {
     categoryKey?: string;
     coverAssetId?: string;
+    coverUrl?: string | null;
     createdAt?: string;
     description?: string;
     endsAt?: string;
@@ -897,9 +920,49 @@ export async function listGenerationTasks(limit = 100): Promise<PageResponse<Gen
     return getPage<GenerationTask>("/generationtasks/-/all", { limit });
 }
 
+// 管理端失败任务列表只返回失败状态，并附带可检索的排查备注。
+export async function listFailedGenerationTasks(limit = 100): Promise<PageResponse<FailedGenerationTask>> {
+    const page = (
+        await axiosInstance.get<GenerationTaskFailurePage>(`${API_ROOT}/generationtasks/-/failed`, {
+            params: { limit },
+        })
+    ).data;
+
+    return {
+        items: (page.items ?? []).map(failedTask),
+        nextCursor: page.nextCursor,
+    };
+}
+
 // 用户范围任务列表只返回当前身份发起的生成任务。
 export async function listMyGenerationTasks(limit = 100): Promise<PageResponse<GenerationTask>> {
     return getPage<GenerationTask>("/generationtasks/-/mine", { limit });
+}
+
+// 备注保存后返回同一失败任务视图，列表刷新仍以服务端为准。
+export async function updateGenerationTaskNote(
+    id: string,
+    note: string,
+    applyToSameError = false,
+): Promise<FailedGenerationTask> {
+    const item = (
+        await axiosInstance.put<GenerationTaskFailureSummary>(`${API_ROOT}/generationtasks/${id}/note`, {
+            note,
+            applyToSameError,
+        })
+    ).data;
+
+    return failedTask(item);
+}
+
+function failedTask(item: GenerationTaskFailureSummary): FailedGenerationTask {
+    return {
+        ...item.task,
+        adminNote: item.adminNote,
+        adminNoteSource: item.adminNoteSource,
+        adminNoteUpdatedAt: item.adminNoteUpdatedAt,
+        adminNoteUpdatedBy: item.adminNoteUpdatedBy,
+    };
 }
 
 export async function getGenerationTaskStatus(id: string): Promise<GenerationTaskStatus> {
@@ -908,6 +971,17 @@ export async function getGenerationTaskStatus(id: string): Promise<GenerationTas
 
 export async function getGenerationTaskResult(id: string): Promise<GenerationTaskResult> {
     return (await axiosInstance.get<GenerationTaskResult>(`${API_ROOT}/generationtasks/${id}/result`)).data;
+}
+
+// 复用现有任务重试接口，后端仍校验任务发起人和工作区。
+export async function retryGenerationTask(id: string): Promise<GenerationTask> {
+    return (
+        await axiosInstance.post<GenerationTask>(
+            `${API_ROOT}/generationtasks/${encodeURIComponent(id)}/-/retry`,
+            undefined,
+            { headers: csrfHeaders() },
+        )
+    ).data;
 }
 
 export async function getAssetFacets(): Promise<AssetFacets> {
@@ -930,17 +1004,23 @@ export async function getSubject(id: string): Promise<Subject> {
     return (await axiosInstance.get<Subject>(`${API_ROOT}/subjects/${id}/view`)).data;
 }
 
-export async function listExploreWorks(limit = 100, category?: string | null): Promise<PageResponse<Work>> {
-    return getPage<Work>("/works/-/all", { category: category ?? undefined, limit });
+export async function listExploreWorks(
+    limit = 100,
+    category?: string | null,
+    cursor?: string | null,
+): Promise<PageResponse<Work>> {
+    return getPage<Work>("/works/-/all", { category: category ?? undefined, cursor: cursor ?? undefined, limit });
 }
 
 export async function listTemplates(
     limit = 100,
     category?: string | null,
     status?: string,
+    cursor?: string | null,
 ): Promise<PageResponse<Template>> {
     return getPage<Template>("/templates/-/all", {
         category: category ?? undefined,
+        cursor: cursor ?? undefined,
         limit,
         status,
     });
@@ -958,8 +1038,8 @@ export async function updateTemplate(id: string, input: TemplateUpdateInput): Pr
     return (await axiosInstance.put<Template>(`${API_ROOT}/templates/${encodeURIComponent(id)}`, input)).data;
 }
 
-export async function listActivities(limit = 100): Promise<PageResponse<Activity>> {
-    return getPage<Activity>("/activities/-/all", { limit });
+export async function listActivities(limit = 100, cursor?: string | null): Promise<PageResponse<Activity>> {
+    return getPage<Activity>("/activities/-/all", { cursor: cursor ?? undefined, limit });
 }
 
 export async function createActivity(input: ActivityUpsertInput): Promise<Activity> {

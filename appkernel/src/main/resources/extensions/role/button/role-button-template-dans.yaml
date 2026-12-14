@@ -318,3 +318,26 @@ rules:
       - "update"
       - "create"
       - "delete"
+---
+apiVersion: pudans.tolim.cn/v1alpha1
+kind: Role
+metadata:
+  name: role-template-edit-generation-task-notes
+  labels:
+    pudans.tolim.cn/role-template: "true"
+  annotations:
+    rbac.authorization.pudans.tolim.cn/dependencies: '[ "role-template-view-all-generation-tasks" ]'
+    rbac.authorization.pudans.tolim.cn/ui-type: "button"
+    rbac.authorization.pudans.tolim.cn/ui-menu: "console.creation-tasks"
+    rbac.authorization.pudans.tolim.cn/ui-operation: "edit-failed-task-note"
+    rbac.authorization.pudans.tolim.cn/ui-label: "排查备注"
+    rbac.authorization.pudans.tolim.cn/ui-description: "为失败生成任务添加、更新或清除排查备注。"
+    rbac.authorization.pudans.tolim.cn/ui-order: "10"
+    rbac.authorization.pudans.tolim.cn/ui-permissions: '["creation-failed-tasks:edit-note"]'
+rules:
+  - apiGroups:
+      - "api.pudans.tolim.cn"
+    resources:
+      - "generationtasks/note"
+    verbs:
+      - "update"
