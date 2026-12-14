@@ -151,12 +151,8 @@ public class Templates {
                             normalizedStatus,
                             position,
                             limit + 1)
-                    .map(fetched -> page(
-                            fetched,
-                            fetched.size() > limit,
-                            limit,
-                            Template::updatedAt,
-                            ALL_EMPTY_STATE));
+                    .flatMap(fetched -> previewPage(
+                            fetched, limit, Template::updatedAt, ALL_EMPTY_STATE));
         });
     }
 
@@ -318,9 +314,10 @@ public class Templates {
     public Mono<Template> submit(RequestIdentity identity, UUID templateId) {
         return requireOwned(identity, templateId).flatMap(template -> {
             if (!CreationValues.CONTENT_STATUS_DRAFT.equals(template.status())
-                    && !CreationValues.CONTENT_STATUS_REJECTED.equals(template.status())) {
+                    && !CreationValues.CONTENT_STATUS_REJECTED.equals(template.status())
+                    && !isPrivatelyPublished(template.status(), template.visibility())) {
                 return Mono.error(reviewConflict(
-                        "template-not-draft", "只有草稿或已驳回模板可以提交审核。"));
+                        "template-not-draft", "只有草稿、已驳回或私有已发布模板可以提交审核。"));
             }
             return templates.updateStatus(
                     template.id(),
@@ -397,7 +394,7 @@ public class Templates {
         });
     }
 
-    // 发布中的模板必须先下架，避免归档后仍暴露公开内容。
+    // 公开上架的模板必须先下架，避免归档后仍暴露公开内容。
     public Mono<Template> archive(UUID templateId) {
         return require(templateId).flatMap(this::archive);
     }
@@ -449,14 +446,16 @@ public class Templates {
         return validation
                 .then(Mono.defer(() -> require(templateId)))
                 .flatMap(template -> {
-                    if (CreationValues.CONTENT_STATUS_PUBLISHED.equals(template.status())
-                            || CreationValues.CONTENT_STATUS_APPROVED.equals(template.status())
-                            || CreationValues.CONTENT_STATUS_ARCHIVED.equals(template.status())) {
+                    if (CreationValues.CONTENT_STATUS_APPROVED.equals(template.status())
+                            || CreationValues.CONTENT_STATUS_ARCHIVED.equals(template.status())
+                            || (CreationValues.CONTENT_STATUS_PUBLISHED.equals(template.status())
+                                    && !isPrivatelyPublished(
+                                            template.status(), template.visibility()))) {
                         return Mono.error(reviewConflict(
-                                "template-not-editable", "已审核、上架或归档中的模板不能编辑。"));
+                                "template-not-editable", "已审核、公开上架或归档中的模板不能编辑。"));
                     }
                     var owner = new RequestIdentity(template.ownerId(), template.workspaceId());
-                    return validateCover(owner, template, request.coverAssetId())
+                    return validateCover(owner, template, request.coverAssetId(), true)
                             .map(coverAssetId -> new Template(
                                     template.id(),
                                     template.ownerId(),
@@ -486,7 +485,7 @@ public class Templates {
                 });
     }
 
-    // 作者只能编辑草稿或驳回模板，且不能改变媒体类型和参数能力声明。
+    // 作者只能编辑草稿、驳回或私有已发布模板，且不能改变媒体类型和参数能力声明。
     public Mono<Template> editOwned(
             RequestIdentity identity, UUID templateId, TemplateOwnerUpdateRequest request) {
         if (request == null) {
@@ -519,11 +518,12 @@ public class Templates {
                 .then(Mono.defer(() -> requireOwned(identity, templateId)))
                 .flatMap(template -> {
                     if (!CreationValues.CONTENT_STATUS_DRAFT.equals(template.status())
-                            && !CreationValues.CONTENT_STATUS_REJECTED.equals(template.status())) {
+                            && !CreationValues.CONTENT_STATUS_REJECTED.equals(template.status())
+                            && !isPrivatelyPublished(template.status(), template.visibility())) {
                         return Mono.error(reviewConflict(
-                                "template-not-editable", "只有草稿或已驳回模板可以编辑。"));
+                                "template-not-editable", "只有草稿、已驳回或私有已发布模板可以编辑。"));
                     }
-                    return validateCover(identity, template, request.coverAssetId())
+                    return validateCover(identity, template, request.coverAssetId(), false)
                             .map(coverAssetId -> {
                                 var updated = new Template(
                                         template.id(),
@@ -599,12 +599,17 @@ public class Templates {
 
     // 未提交封面时保留原资产，提交后必须仍是同类型有效资产。
     private Mono<Optional<UUID>> validateCover(
-            RequestIdentity identity, Template template, UUID requestedCoverAssetId) {
+            RequestIdentity identity,
+            Template template,
+            UUID requestedCoverAssetId,
+            boolean anyOwner) {
         if (requestedCoverAssetId == null) {
             return Mono.just(Optional.ofNullable(template.coverAssetId()));
         }
-        return assets
-                .require(identity, requestedCoverAssetId)
+        var coverMono = anyOwner
+                ? assets.requireAny(requestedCoverAssetId)
+                : assets.require(identity, requestedCoverAssetId);
+        return coverMono
                 .flatMap(cover -> template.mediaType().equals(cover.kind())
                         ? Mono.just(Optional.of(requestedCoverAssetId))
                         : Mono.error(new ApiException(
@@ -615,7 +620,8 @@ public class Templates {
 
     // 管理端与作者归档共用同一状态机，只保留归属校验差异。
     private Mono<Template> archive(Template template) {
-        if (CreationValues.CONTENT_STATUS_PUBLISHED.equals(template.status())) {
+        if (CreationValues.CONTENT_STATUS_PUBLISHED.equals(template.status())
+                && !isPrivatelyPublished(template.status(), template.visibility())) {
             return Mono.error(
                     reviewConflict("template-published-archive-conflict", "请先下架模板再归档。"));
         }
@@ -680,13 +686,17 @@ public class Templates {
                 .map(items -> page(items, hasMore, limit, sortTime, emptyState));
     }
 
-    // 公开视图抹除归属与内部元数据，只补充签名后的封面预览。
+    // 公开视图抹除归属与内部元数据，仅保留安全的模型标识并补充封面预览。
     private Mono<Template> publicView(Template template) {
-        return coverPreviewMetadata(template).map(metadata -> copyTemplate(
-                template,
-                null,
-                null,
-                metadata));
+        return coverPreviewMetadata(template).map(preview -> {
+            var metadata = new LinkedHashMap<String, Object>();
+            var modelId = template.metadata().get("modelId");
+            if (modelId instanceof String value && StringUtils.hasText(value)) {
+                metadata.put("modelId", value);
+            }
+            metadata.putAll(preview);
+            return copyTemplate(template, null, null, Map.copyOf(metadata));
+        });
     }
 
     // 归属者视图保留内部元数据，并合并签名后的封面预览。
@@ -762,6 +772,11 @@ public class Templates {
             case "video" -> Map.of("previewVideoUrl", url);
             default -> Map.of();
         };
+    }
+
+    private static boolean isPrivatelyPublished(String status, String visibility) {
+        return CreationValues.CONTENT_STATUS_PUBLISHED.equals(status)
+                && CreationValues.VISIBILITY_PRIVATE.equals(visibility);
     }
 
     // 模型缺少参数能力或不支持该模式时拒绝建模板。

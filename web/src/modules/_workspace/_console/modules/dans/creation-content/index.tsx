@@ -1,10 +1,10 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 
 import { useSearchParams } from "next/navigation";
 
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation } from "@tanstack/react-query";
 import { AddIcon, DeleteIcon, EditIcon, FileIcon, MoreIcon, RefreshIcon } from "tdesign-icons-react";
 import { Button, Dropdown, Tabs, Tag } from "tdesign-react";
 import type { TableProps } from "tdesign-react";
@@ -15,6 +15,7 @@ import { usePermission } from "@/hooks/utils/use-permission";
 
 import { ConsoleTable } from "../../../components/console-table";
 import { EmptyValue } from "../../../components/empty-value";
+import { flattenCursorPages } from "../../../composables/_cursor-pages";
 import { consoleErrorMessage } from "../../../composables/_errors";
 import { formatCountOrDash, formatDateTime } from "../../../composables/_format";
 import { useConsoleSession } from "../../../composables/_session";
@@ -41,6 +42,8 @@ const TABS = [
     { label: "模板", value: "templates" },
     { label: "活动", value: "activities" },
 ] as const;
+
+const CONTENT_PAGE_SIZE = 50;
 
 const CONTENT_STATUS_LABELS: Record<string, string> = {
     approved: "审核通过",
@@ -127,21 +130,27 @@ export function CreationContentView() {
     const canEditContent = can("creation-content:edit");
     const canManageActivities = can("creation-content:manage-activities");
     const canReviewSubmissions = can("creation-content:review-submissions");
-    const worksQuery = useQuery({
-        queryFn: () => listExploreWorks(100),
+    const worksQuery = useInfiniteQuery({
+        initialPageParam: null as string | null,
+        queryFn: ({ pageParam }) => listExploreWorks(CONTENT_PAGE_SIZE, undefined, pageParam),
+        getNextPageParam: (lastPage) => lastPage.nextCursor ?? null,
         queryKey: ["dans", "creation", "explore-feed"],
     });
-    const templatesQuery = useQuery({
-        queryFn: () => listTemplates(100),
+    const templatesQuery = useInfiniteQuery({
+        initialPageParam: null as string | null,
+        queryFn: ({ pageParam }) => listTemplates(CONTENT_PAGE_SIZE, null, undefined, pageParam),
+        getNextPageParam: (lastPage) => lastPage.nextCursor ?? null,
         queryKey: ["dans", "creation", "template-feed"],
     });
-    const activitiesQuery = useQuery({
-        queryFn: () => listActivities(100),
+    const activitiesQuery = useInfiniteQuery({
+        initialPageParam: null as string | null,
+        queryFn: ({ pageParam }) => listActivities(CONTENT_PAGE_SIZE, pageParam),
+        getNextPageParam: (lastPage) => lastPage.nextCursor ?? null,
         queryKey: ["dans", "creation", "activity-feed"],
     });
-    const works = worksQuery.data?.items ?? [];
-    const templates = templatesQuery.data?.items ?? [];
-    const activities = activitiesQuery.data?.items ?? [];
+    const works = useMemo(() => flattenCursorPages(worksQuery.data?.pages ?? []), [worksQuery.data]);
+    const templates = useMemo(() => flattenCursorPages(templatesQuery.data?.pages ?? []), [templatesQuery.data]);
+    const activities = useMemo(() => flattenCursorPages(activitiesQuery.data?.pages ?? []), [activitiesQuery.data]);
     const deepLinkTemplate =
         deepLinkId && deepLinkTab === "templates" && canEditContent && dismissedTemplateId !== deepLinkId
             ? templates.find((item) => item.id === deepLinkId && isEditableContentStatus(item.status))
@@ -167,6 +176,27 @@ export function CreationContentView() {
     };
 
     const activeQuery = tab === "works" ? worksQuery : tab === "templates" ? templatesQuery : activitiesQuery;
+    const activeHasNext =
+        tab === "works"
+            ? worksQuery.hasNextPage
+            : tab === "templates"
+              ? templatesQuery.hasNextPage
+              : activitiesQuery.hasNextPage;
+    const activeLoadingMore =
+        tab === "works"
+            ? worksQuery.isFetchingNextPage
+            : tab === "templates"
+              ? templatesQuery.isFetchingNextPage
+              : activitiesQuery.isFetchingNextPage;
+    const loadMore = () => {
+        if (tab === "works" && worksQuery.hasNextPage) {
+            void worksQuery.fetchNextPage();
+        } else if (tab === "templates" && templatesQuery.hasNextPage) {
+            void templatesQuery.fetchNextPage();
+        } else if (tab === "activities" && activitiesQuery.hasNextPage) {
+            void activitiesQuery.fetchNextPage();
+        }
+    };
     const refresh = () => {
         void worksQuery.refetch();
         void templatesQuery.refetch();
@@ -441,9 +471,9 @@ export function CreationContentView() {
                 description="内容运营展示平台作品、模板和创作活动，并支持审核与上下架。"
                 icon={<FileIcon size={22} />}
                 metrics={[
-                    { label: "作品总数", value: formatCountOrDash(worksQuery.data?.items?.length) },
-                    { label: "模板总数", value: formatCountOrDash(templatesQuery.data?.items?.length) },
-                    { label: "活动总数", value: formatCountOrDash(activitiesQuery.data?.items?.length) },
+                    { label: "作品已加载", value: formatCountOrDash(works.length) },
+                    { label: "模板已加载", value: formatCountOrDash(templates.length) },
+                    { label: "活动已加载", value: formatCountOrDash(activities.length) },
                 ]}
                 section="创作"
                 title="内容运营"
@@ -496,6 +526,13 @@ export function CreationContentView() {
                         title="活动列表"
                     />
                 )}
+                {activeHasNext ? (
+                    <div className="mt-4 flex justify-center">
+                        <Button loading={activeLoadingMore} onClick={loadMore} size="small" variant="outline">
+                            加载更多
+                        </Button>
+                    </div>
+                ) : null}
             </DansPage>
             {createOpen ? (
                 <ActivityCreateDialog

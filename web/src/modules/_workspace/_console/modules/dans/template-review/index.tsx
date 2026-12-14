@@ -1,8 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation } from "@tanstack/react-query";
 import { CheckCircleIcon, RefreshIcon } from "tdesign-icons-react";
 import { Alert, Button, Tag, Textarea } from "tdesign-react";
 import type { TableProps } from "tdesign-react";
@@ -15,6 +15,7 @@ import { ConsoleTable } from "../../../components/console-table";
 import { CopyableIdentifier } from "../../../components/copyable-identifier";
 import { DescriptionGrid } from "../../../components/description-grid";
 import { EmptyValue } from "../../../components/empty-value";
+import { flattenCursorPages } from "../../../composables/_cursor-pages";
 import { consoleErrorMessage } from "../../../composables/_errors";
 import { formatDateTime } from "../../../composables/_format";
 import { useConsoleSession } from "../../../composables/_session";
@@ -29,6 +30,7 @@ import {
 import { TemplateCover } from "./components/template-cover";
 
 const TEMPLATE_REVIEW_QUERY_KEY = ["dans", "creation", "template-review", "submitted"] as const;
+const TEMPLATE_REVIEW_PAGE_SIZE = 50;
 
 const MEDIA_TYPE_LABELS: Record<string, string> = {
     image: "图片",
@@ -48,11 +50,13 @@ export function TemplateReviewView() {
     const { can } = usePermission({ permissions: sessionQuery.data?.uiPermissions }, "template-review:view");
     const canApprove = can("creation-content:approve") && can("creation-content:publish");
     const canReject = can("creation-content:reject");
-    const reviewQuery = useQuery({
-        queryFn: () => listTemplates(100, null, "submitted"),
+    const reviewQuery = useInfiniteQuery({
+        initialPageParam: null as string | null,
+        queryFn: ({ pageParam }) => listTemplates(TEMPLATE_REVIEW_PAGE_SIZE, null, "submitted", pageParam),
+        getNextPageParam: (lastPage) => lastPage.nextCursor ?? null,
         queryKey: TEMPLATE_REVIEW_QUERY_KEY,
     });
-    const templates = reviewQuery.data?.items ?? [];
+    const templates = useMemo(() => flattenCursorPages(reviewQuery.data?.pages ?? []), [reviewQuery.data]);
     const refresh = () => void reviewQuery.refetch();
     const approveMutation = useMutation({
         mutationFn: async (template: Template) => {
@@ -84,7 +88,13 @@ export function TemplateReviewView() {
     const columns: TableProps<Template>["columns"] = [
         {
             cell: ({ row }) => (
-                <TemplateCover alt={templateTitle(row)} assetId={row.coverAssetId} video={row.mediaType === "video"} />
+                <TemplateCover
+                    alt={templateTitle(row)}
+                    assetId={row.coverAssetId}
+                    previewUrl={templatePreviewUrl(row, "previewUrl")}
+                    previewVideoUrl={templatePreviewUrl(row, "previewVideoUrl")}
+                    video={row.mediaType === "video"}
+                />
             ),
             colKey: "coverAssetId",
             title: "封面",
@@ -134,7 +144,7 @@ export function TemplateReviewView() {
                 }
                 description="审核公开发布的 AI 模板，通过后立即上架，驳回时需填写理由。"
                 icon={<CheckCircleIcon size={22} />}
-                metrics={[{ label: "待审核", value: templates.length }]}
+                metrics={[{ label: "待审核已加载", value: templates.length }]}
                 section="创作"
                 title="AI 模板审核"
             >
@@ -150,6 +160,18 @@ export function TemplateReviewView() {
                     rowKey="id"
                     title="待审核模板"
                 />
+                {reviewQuery.hasNextPage ? (
+                    <div className="mt-4 flex justify-center">
+                        <Button
+                            loading={reviewQuery.isFetchingNextPage}
+                            onClick={() => void reviewQuery.fetchNextPage()}
+                            size="small"
+                            variant="outline"
+                        >
+                            加载更多
+                        </Button>
+                    </div>
+                ) : null}
             </DansPage>
             {selected ? (
                 <TemplateReviewDetailDialog
@@ -241,6 +263,8 @@ function TemplateReviewDetailDialog({
                 <TemplateCover
                     alt={title}
                     assetId={template.coverAssetId}
+                    previewUrl={templatePreviewUrl(template, "previewUrl")}
+                    previewVideoUrl={templatePreviewUrl(template, "previewVideoUrl")}
                     variant="detail"
                     video={template.mediaType === "video"}
                 />
@@ -352,6 +376,12 @@ function TemplateRejectDialog({
 
 function templateTitle(template: Template): string {
     return template.title?.trim() || template.name?.trim() || "未命名模板";
+}
+
+function templatePreviewUrl(template: Template, key: "previewUrl" | "previewVideoUrl"): string | undefined {
+    const value = template.metadata?.[key];
+
+    return typeof value === "string" && value.trim() ? value.trim() : undefined;
 }
 
 function mediaTypeLabel(mediaType?: string): string {

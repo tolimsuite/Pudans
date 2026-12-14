@@ -145,7 +145,9 @@ class TemplatesTest {
                 null,
                 NOW,
                 Map.<String, Object>of(
-                        "generationTaskId", "task-1", "reviewNote", "内部审核意见"),
+                        "generationTaskId", "task-1",
+                        "reviewNote", "内部审核意见",
+                        "modelId", "model-1"),
                 "image",
                 coverAssetId);
         when(templates.feed(isNull(), isNull(), isNull(), isNull(), eq(21)))
@@ -159,6 +161,7 @@ class TemplatesTest {
         StepVerifier.create(service.feed(ALICE, null, null, null, null, null))
                 .assertNext(feed -> assertThat(feed.items().getFirst().metadata())
                         .isEqualTo(Map.of(
+                                "modelId", "model-1",
                                 "previewUrl", "https://storage.example/cover-file")))
                 .verifyComplete();
     }
@@ -417,6 +420,36 @@ class TemplatesTest {
     }
 
     @Test
+    void administrativeTemplateFeedExposesTheSignedCoverPreview() {
+        var coverAssetId = UUID.randomUUID();
+        var metadata = Map.<String, Object>of("generationTaskId", "task-1");
+        var item = template(
+                UUID.randomUUID(),
+                "bob",
+                "published",
+                "public",
+                NOW,
+                null,
+                NOW,
+                metadata,
+                "image",
+                coverAssetId);
+        when(templates.allFeed(isNull(), isNull(), isNull(), isNull(), isNull(), eq(21)))
+                .thenReturn(Mono.just(List.of(item)));
+        when(assetRepository.findById(coverAssetId))
+                .thenReturn(Mono.just(asset(
+                        coverAssetId, UUID.randomUUID(), "image", "cover-file")));
+        when(storageTransfer.downloadUrl("cover-file", null))
+                .thenReturn(Mono.just(downloadUrl("https://storage.example/cover-file")));
+
+        StepVerifier.create(service.allFeed(null, null, null, null, null, null))
+                .assertNext(feed -> assertThat(feed.items().getFirst().metadata())
+                        .containsEntry("generationTaskId", "task-1")
+                        .containsEntry("previewUrl", "https://storage.example/cover-file"))
+                .verifyComplete();
+    }
+
+    @Test
     void ownedFeedListsEveryStatusForTheCurrentIdentity() {
         var draft = template(UUID.randomUUID(), "alice", "draft", "private", null);
         var published = template(UUID.randomUUID(), "alice", "published", "public", NOW);
@@ -525,9 +558,25 @@ class TemplatesTest {
     @Test
     void approvesASubmittedTemplateForReview() {
         var templateId = UUID.randomUUID();
-        var draft = template(templateId, "bob", "submitted", "private", null);
-        var approved = template(templateId, "bob", "approved", "private", null);
-        when(templates.findById(templateId)).thenReturn(Mono.just(draft));
+        var submitted = template(
+                templateId,
+                "bob",
+                "submitted",
+                "private",
+                null,
+                null,
+                NOW,
+                Map.of("generationTaskId", "task-1", "reviewNote", "请补充说明"));
+        var approved = template(
+                templateId,
+                "bob",
+                "approved",
+                "private",
+                null,
+                null,
+                NOW,
+                Map.of("generationTaskId", "task-1"));
+        when(templates.findById(templateId)).thenReturn(Mono.just(submitted));
         when(templates.updateStatus(
                         templateId,
                         "approved",
@@ -537,7 +586,12 @@ class TemplatesTest {
                 .thenReturn(Mono.just(approved));
 
         StepVerifier.create(service.approve(templateId))
-                .assertNext(result -> assertThat(result.status()).isEqualTo("approved"))
+                .assertNext(result -> {
+                    assertThat(result.status()).isEqualTo("approved");
+                    assertThat(result.metadata())
+                            .containsEntry("generationTaskId", "task-1")
+                            .doesNotContainKey("reviewNote");
+                })
                 .verifyComplete();
     }
 
@@ -689,7 +743,7 @@ class TemplatesTest {
     }
 
     @Test
-    void rejectsArchivingAPublishedTemplate() {
+    void rejectsArchivingAPubliclyPublishedTemplate() {
         var templateId = UUID.randomUUID();
         when(templates.findById(templateId))
                 .thenReturn(Mono.just(template(templateId, "bob", "published", "public", NOW)));
@@ -779,7 +833,10 @@ class TemplatesTest {
                         NOW,
                         null,
                         NOW,
-                        Map.of(),
+                        Map.of(
+                                "generationTaskId", "task-1",
+                                "reviewNote", "内部审核意见",
+                                "modelId", "model-1"),
                         "image",
                         coverAssetId)));
         when(assetRepository.findById(coverAssetId))
@@ -791,6 +848,7 @@ class TemplatesTest {
         StepVerifier.create(service.view(ALICE, templateId))
                 .assertNext(template -> assertThat(template.metadata())
                         .isEqualTo(Map.of(
+                                "modelId", "model-1",
                                 "previewUrl", "https://storage.example/cover-file")))
                 .verifyComplete();
     }
@@ -1082,7 +1140,21 @@ class TemplatesTest {
     }
 
     @Test
-    void allowsResubmittingARejectedTemplateAfterReview() {
+    void submitsAPrivatelyPublishedTemplateForReview() {
+        var templateId = UUID.randomUUID();
+        var published = template(templateId, "alice", "published", "private", NOW);
+        var submitted = template(templateId, "alice", "submitted", "private", null);
+        when(templates.findById(templateId)).thenReturn(Mono.just(published));
+        when(templates.updateStatus(templateId, "submitted", "private", null, NOW))
+                .thenReturn(Mono.just(submitted));
+
+        StepVerifier.create(service.submit(ALICE, templateId))
+                .assertNext(result -> assertThat(result.status()).isEqualTo("submitted"))
+                .verifyComplete();
+    }
+
+    @Test
+    void clearsTheReviewNoteWhenResubmittingARejectedTemplate() {
         var templateId = UUID.randomUUID();
         var rejected = template(
                 templateId,
@@ -1106,8 +1178,7 @@ class TemplatesTest {
                 NOW,
                 Map.of(
                         "generationTaskId", "task-1",
-                        "resultAssetId", "asset-1",
-                        "reviewNote", "请补充说明"));
+                        "resultAssetId", "asset-1"));
         when(templates.findById(templateId)).thenReturn(Mono.just(rejected));
         when(templates.updateStatus(templateId, "submitted", "private", null, NOW))
                 .thenReturn(Mono.just(submitted));
@@ -1118,7 +1189,7 @@ class TemplatesTest {
                     assertThat(result.metadata())
                             .containsEntry("generationTaskId", "task-1")
                             .containsEntry("resultAssetId", "asset-1")
-                            .containsEntry("reviewNote", "请补充说明");
+                            .doesNotContainKey("reviewNote");
                 })
                 .verifyComplete();
     }
@@ -1226,7 +1297,33 @@ class TemplatesTest {
     }
 
     @Test
-    void rejectsEditingAPublishedTemplate() {
+    void updatesAPrivatelyPublishedTemplate() {
+        var templateId = UUID.randomUUID();
+        var published = template(templateId, "bob", "published", "private", NOW);
+        var request = new TemplateUpdateRequest(
+                "新标题",
+                "新描述",
+                List.of("poster"),
+                null,
+                null,
+                "新提示词",
+                Map.of("ratio", "1:1"),
+                null);
+        when(templates.findById(templateId)).thenReturn(Mono.just(published));
+        when(templates.updateContent(any(Template.class), eq(NOW)))
+                .thenAnswer(invocation -> Mono.just(invocation.getArgument(0)));
+
+        StepVerifier.create(service.update(templateId, request))
+                .assertNext(updated -> {
+                    assertThat(updated.title()).isEqualTo("新标题");
+                    assertThat(updated.status()).isEqualTo("published");
+                    assertThat(updated.visibility()).isEqualTo("private");
+                })
+                .verifyComplete();
+    }
+
+    @Test
+    void rejectsEditingAPubliclyPublishedTemplate() {
         var templateId = UUID.randomUUID();
         var published = template(templateId, "bob", "published", "public", NOW);
         when(templates.findById(templateId)).thenReturn(Mono.just(published));
@@ -1241,6 +1338,50 @@ class TemplatesTest {
                         }))
                 .verify();
         verify(templates, never()).updateContent(any(), any());
+    }
+
+    @Test
+    void rejectsEditingAnApprovedOrArchivedTemplate() {
+        var approvedId = UUID.randomUUID();
+        var archivedId = UUID.randomUUID();
+        when(templates.findById(approvedId))
+                .thenReturn(Mono.just(template(approvedId, "bob", "approved", "private", null)));
+        when(templates.findById(archivedId))
+                .thenReturn(Mono.just(template(archivedId, "bob", "archived", "private", null)));
+
+        for (var templateId : List.of(approvedId, archivedId)) {
+            StepVerifier.create(service.update(
+                            templateId,
+                            new TemplateUpdateRequest(
+                                    "新标题", null, List.of(), null, null, null, null, null)))
+                    .expectErrorSatisfies(error -> assertThat(error)
+                            .isInstanceOfSatisfying(ApiException.class, api -> {
+                                assertThat(api.getStatusCode().value()).isEqualTo(409);
+                                assertThat(api.getCode()).isEqualTo("template-not-editable");
+                            }))
+                    .verify();
+        }
+        verify(templates, never()).updateContent(any(), any());
+    }
+
+    @Test
+    void returnsTheEditConflictWhenTheAdministrativeTemplateStateChangedConcurrently() {
+        var templateId = UUID.randomUUID();
+        var draft = template(templateId, "bob", "draft", "private", null);
+        when(templates.findById(templateId)).thenReturn(Mono.just(draft));
+        when(templates.updateContent(any(Template.class), eq(NOW))).thenReturn(Mono.empty());
+
+        StepVerifier.create(service.update(
+                        templateId,
+                        new TemplateUpdateRequest(
+                                "新标题", null, List.of(), null, null, null, null, null)))
+                .expectErrorSatisfies(error -> assertThat(error)
+                        .isInstanceOfSatisfying(ApiException.class, api -> {
+                            assertThat(api.getStatusCode().value()).isEqualTo(409);
+                            assertThat(api.getCode()).isEqualTo("template-not-editable");
+                            assertThat(api.getMessage()).contains("模板状态已变更，无法编辑。");
+                        }))
+                .verify();
     }
 
     @Test
@@ -1283,10 +1424,7 @@ class TemplatesTest {
                 Map.of("ratio", "1:1"),
                 Map.of("mediaTypes", Map.of("image", Map.of())));
         when(templates.findById(templateId)).thenReturn(Mono.just(draft));
-        when(assets.require(
-                        argThat(owner -> "bob".equals(owner.ownerId())
-                                && "workspace-a".equals(owner.workspaceId())),
-                        eq(newCoverAssetId)))
+        when(assets.requireAny(eq(newCoverAssetId)))
                 .thenReturn(Mono.just(asset(newCoverAssetId, null, "image", "cover-file")));
         when(templates.updateContent(any(Template.class), eq(NOW)))
                 .thenAnswer(invocation -> Mono.just(invocation.getArgument(0)));
@@ -1559,7 +1697,75 @@ class TemplatesTest {
     }
 
     @Test
-    void rejectsOwnerEditingWhenTheTemplateIsNotDraftOrRejected() {
+    void ownerEditsAPrivatelyPublishedTemplate() {
+        var templateId = UUID.randomUUID();
+        var published = template(templateId, "alice", "published", "private", NOW);
+        var request = new TemplateOwnerUpdateRequest(
+                "New title", null, List.of(), null, null, "New prompt", Map.of());
+        when(templates.findById(templateId)).thenReturn(Mono.just(published));
+        when(templates.updateOwnedContent(any(Template.class), eq(NOW)))
+                .thenAnswer(invocation -> Mono.just(invocation.getArgument(0)));
+
+        StepVerifier.create(service.editOwned(ALICE, templateId, request))
+                .assertNext(updated -> {
+                    assertThat(updated.title()).isEqualTo("New title");
+                    assertThat(updated.status()).isEqualTo("published");
+                    assertThat(updated.visibility()).isEqualTo("private");
+                })
+                .verifyComplete();
+    }
+
+    @Test
+    void rejectsOwnerEditingApprovedPublicPublishedAndArchivedTemplates() {
+        var approvedId = UUID.randomUUID();
+        var publishedId = UUID.randomUUID();
+        var archivedId = UUID.randomUUID();
+        when(templates.findById(approvedId))
+                .thenReturn(Mono.just(template(approvedId, "alice", "approved", "private", null)));
+        when(templates.findById(publishedId))
+                .thenReturn(Mono.just(template(publishedId, "alice", "published", "public", NOW)));
+        when(templates.findById(archivedId))
+                .thenReturn(Mono.just(template(archivedId, "alice", "archived", "private", null)));
+
+        for (var templateId : List.of(approvedId, publishedId, archivedId)) {
+            StepVerifier.create(service.editOwned(
+                            ALICE,
+                            templateId,
+                            new TemplateOwnerUpdateRequest(
+                                    "title", null, List.of(), null, null, "prompt", Map.of())))
+                    .expectErrorSatisfies(error -> assertThat(error)
+                            .isInstanceOfSatisfying(ApiException.class, api -> {
+                                assertThat(api.getStatusCode().value()).isEqualTo(409);
+                                assertThat(api.getCode()).isEqualTo("template-not-editable");
+                            }))
+                    .verify();
+        }
+        verify(templates, never()).updateOwnedContent(any(), any());
+    }
+
+    @Test
+    void returnsTheEditConflictWhenTheOwnedTemplateStateChangedConcurrently() {
+        var templateId = UUID.randomUUID();
+        var published = template(templateId, "alice", "published", "private", NOW);
+        when(templates.findById(templateId)).thenReturn(Mono.just(published));
+        when(templates.updateOwnedContent(any(Template.class), eq(NOW))).thenReturn(Mono.empty());
+
+        StepVerifier.create(service.editOwned(
+                        ALICE,
+                        templateId,
+                        new TemplateOwnerUpdateRequest(
+                                "title", null, List.of(), null, null, "prompt", Map.of())))
+                .expectErrorSatisfies(error -> assertThat(error)
+                        .isInstanceOfSatisfying(ApiException.class, api -> {
+                            assertThat(api.getStatusCode().value()).isEqualTo(409);
+                            assertThat(api.getCode()).isEqualTo("template-not-editable");
+                            assertThat(api.getMessage()).contains("模板状态已变更，无法编辑。");
+                        }))
+                .verify();
+    }
+
+    @Test
+    void rejectsOwnerEditingASubmittedTemplate() {
         var templateId = UUID.randomUUID();
         var submitted = template(templateId, "alice", "submitted", "private", null);
         when(templates.findById(templateId)).thenReturn(Mono.just(submitted));
@@ -1620,6 +1826,20 @@ class TemplatesTest {
         var draft = template(templateId, "alice", "draft", "private", null);
         var archived = template(templateId, "alice", "archived", "private", null);
         when(templates.findById(templateId)).thenReturn(Mono.just(draft));
+        when(templates.updateStatus(templateId, "archived", "private", null, NOW))
+                .thenReturn(Mono.just(archived));
+
+        StepVerifier.create(service.archiveOwned(ALICE, templateId))
+                .assertNext(result -> assertThat(result.status()).isEqualTo("archived"))
+                .verifyComplete();
+    }
+
+    @Test
+    void archivesAnOwnedPrivatelyPublishedTemplate() {
+        var templateId = UUID.randomUUID();
+        var published = template(templateId, "alice", "published", "private", NOW);
+        var archived = template(templateId, "alice", "archived", "private", null);
+        when(templates.findById(templateId)).thenReturn(Mono.just(published));
         when(templates.updateStatus(templateId, "archived", "private", null, NOW))
                 .thenReturn(Mono.just(archived));
 
