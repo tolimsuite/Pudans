@@ -3,11 +3,11 @@ import type { QueryClient } from "@tanstack/react-query";
 
 import { creationModelsForFeature, resolveCreationModel } from "../components/ai-chat-composer/chat-input-catalog";
 import type { AiChatComposerFeatureKind, AiChatComposerRequest } from "../components/ai-chat-composer/chat-input-types";
+import { resolveCreationOperation } from "../modules/create/composables/_create";
 import {
     CREATION_CATALOG_QUERY_KEY,
     creationSettings,
     getCreationCatalog,
-    resolveCreationOperation,
     startCreationGeneration,
 } from "../modules/create/composables/_generation";
 import { creationModelDefaultSettings, safeCreationSettings } from "./_creation-parameters";
@@ -41,7 +41,7 @@ export async function startComposerGeneration(
 
     const hasInput = request.files.length > 0;
     const toolMode = mediaMode === "video" ? (hasInput ? "reference" : "text") : "default";
-    const operation = resolveCreationOperation(mode, toolMode, hasInput, model.supportedModes);
+    const operation = resolveCreationOperation(mediaMode, toolMode, hasInput, model.supportedModes);
 
     if (!operation) {
         throw new Error("当前生成方式不在模型的可用操作范围内。");

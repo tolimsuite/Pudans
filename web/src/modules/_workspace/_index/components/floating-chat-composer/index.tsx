@@ -42,6 +42,12 @@ import {
     composerInputHint,
     composerModelsForToolMode,
     composerRemixSettings,
+    composerTemplateAudioSettings,
+    composerTemplateBoolean,
+    composerTemplateFrameRole,
+    composerTemplateNotice,
+    composerTemplateNumber,
+    composerToolModeForTemplate,
     getComposerToolModes,
     getDefaultComposerToolMode,
     normalizeComposerQuantity,
@@ -204,6 +210,8 @@ export function FloatingChatComposer({
         normalizeComposerQuantity(initialModelOption, initialMediaMode, undefined),
     );
     const [promptRiskWarning, setPromptRiskWarning] = useState<PromptRiskCheckResult | null>(null);
+    const [templateFrameRole, setTemplateFrameRole] = useState<"first" | "last" | undefined>();
+    const [templateId, setTemplateId] = useState<string | undefined>();
     const [submitting, setSubmitting] = useState(false);
     const submittingRef = useRef(false);
     const [collapsed, setCollapsed] = useState(true);
@@ -288,7 +296,11 @@ export function FloatingChatComposer({
             return;
         }
 
-        const presetToolMode = getDefaultComposerToolMode(templatePreset.mediaMode);
+        const presetToolMode = composerToolModeForTemplate(
+            templatePreset.mediaMode,
+            templatePreset.operation,
+            templatePreset.toolMode,
+        );
         const options = composerModelsForToolMode(
             modelsByMediaMode[templatePreset.mediaMode] ?? EMPTY_MODEL_OPTIONS,
             templatePreset.mediaMode,
@@ -316,24 +328,30 @@ export function FloatingChatComposer({
         const presetOption = matchedOption ?? preferredComposerModelOption(options);
         const presetModel = presetOption?.id ?? "";
         const presetDefaults = composerDefaultSettings(templatePreset.mediaMode, presetOption, presetToolMode);
+        const rawSettings = templatePreset.settings ?? {};
+        const typedSettings = rawSettings as Partial<ComposerSettingsValue>;
         const presetSettings =
             templatePreset.settingsPolicy === "safe-fallback"
-                ? composerRemixSettings(
-                      templatePreset.mediaMode,
-                      presetOption,
-                      templatePreset.settings ?? {},
-                      presetToolMode,
-                  )
+                ? composerRemixSettings(templatePreset.mediaMode, presetOption, typedSettings, presetToolMode)
                 : normalizeComposerSettings(
                       templatePreset.mediaMode,
                       presetOption,
                       {
                           ...presetDefaults,
-                          ...templatePreset.settings,
+                          ...typedSettings,
                           previewMode: false,
                       },
                       presetToolMode,
                   );
+        const presetQuantity = normalizeComposerQuantity(
+            presetOption,
+            templatePreset.mediaMode,
+            composerTemplateNumber(rawSettings.quantity ?? rawSettings.n),
+        );
+        const presetAudioSettings = composerTemplateAudioSettings(rawSettings);
+        const presetAudioEnabled = composerTemplateBoolean(rawSettings.audio) ?? templatePreset.audioEnabled ?? true;
+        const presetMultiCamera = composerTemplateBoolean(rawSettings.multiCamera) ?? false;
+        const presetFrameRole = composerTemplateFrameRole(rawSettings.frameRole ?? templatePreset.frameRole);
 
         appliedTemplateKeyRef.current = templatePreset.key;
         const focusImmediately = !collapsed;
@@ -350,22 +368,24 @@ export function FloatingChatComposer({
             setMotionVideo(null);
             setMediaMode(templatePreset.mediaMode);
             setToolMode(presetToolMode);
-            setAudioEnabled(templatePreset.audioEnabled ?? true);
-            setAudioSettings(DEFAULT_COMPOSER_AUDIO_SETTINGS);
+            setAudioEnabled(presetAudioEnabled);
+            setAudioSettings(presetAudioSettings);
             setAudioTags([]);
-            setMultiCamera(false);
-            setQuantity(normalizeComposerQuantity(presetOption, templatePreset.mediaMode, undefined));
+            setMultiCamera(presetMultiCamera);
+            setQuantity(presetQuantity);
             setSettings(presetSettings);
             setModel(presetModel);
+            setTemplateFrameRole(presetFrameRole);
+            setTemplateId(templatePreset.templateId);
             setCollapsed(false);
         });
 
-        if (templatePreset.notice) {
-            if (modelMatched) {
-                messagePrompt.success(templatePreset.notice);
-            } else {
-                messagePrompt.warning(templatePreset.fallbackNotice ?? templatePreset.notice);
-            }
+        const templateNotice = composerTemplateNotice(templatePreset, !modelMatched);
+
+        if (templateNotice?.tone === "success") {
+            messagePrompt.success(templateNotice.content);
+        } else if (templateNotice) {
+            messagePrompt.warning(templateNotice.content);
         }
 
         const frame = requestAnimationFrame(() => {
@@ -762,7 +782,9 @@ export function FloatingChatComposer({
                 audioEnabled,
                 audioSettings,
                 files,
-                frameRole: isFrameMode && !firstFrame && lastFrame ? "last" : undefined,
+                frameRole: isFrameMode
+                    ? (templateFrameRole ?? (!firstFrame && lastFrame ? "last" : undefined))
+                    : undefined,
                 mediaMode,
                 modelId: selectedModel,
                 multiCamera,
@@ -771,6 +793,7 @@ export function FloatingChatComposer({
                 quantity: effectiveQuantity,
                 requestId: selectedModelOption?.requestId,
                 settings: effectiveSettings,
+                templateId,
                 toolMode,
             });
             clearComposerInput();

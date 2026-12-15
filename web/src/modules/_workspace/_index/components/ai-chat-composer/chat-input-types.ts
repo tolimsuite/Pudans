@@ -51,6 +51,17 @@ export type AiChatComposerSkill = {
     skillId?: string;
 };
 
+export function capsuleFromSkill(skill: AiChatComposerSkill): AiChatComposerCapsule {
+    const skillId = skill.kind === "skill" ? skill.skillId : undefined;
+
+    return {
+        id: skillId ?? skill.id,
+        kind: skill.kind,
+        label: skill.label,
+        skillId,
+    };
+}
+
 export type AiChatComposerTool = "audio" | "chat" | "image" | "project" | "video";
 
 export const AI_CHAT_FEATURE_PLACEHOLDERS: Record<AiChatComposerFeatureKind, string> = {

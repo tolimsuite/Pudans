@@ -52,6 +52,7 @@ import {
     type AiChatComposerSkill,
     type AiChatComposerTool,
     type AiChatComposerVariant,
+    capsuleFromSkill,
     featureKindForTool,
 } from "./chat-input-types";
 
@@ -148,15 +149,7 @@ export function AiChatComposer({
 }: AiChatComposerProps) {
     const router = useRouter();
     const initialSelection = useMemo<AiChatComposerCapsule | null>(
-        () =>
-            initialSkill
-                ? {
-                      id: initialSkill.skillId ?? initialSkill.id,
-                      kind: initialSkill.kind,
-                      label: initialSkill.label,
-                      skillId: initialSkill.skillId,
-                  }
-                : null,
+        () => (initialSkill ? capsuleFromSkill(initialSkill) : null),
         [initialSkill],
     );
     const [internalValue, setInternalValue] = useState("");
@@ -566,6 +559,10 @@ export function AiChatComposer({
         }
     };
 
+    const applySingleSelection = (selection: AiChatComposerCapsule | null) => {
+        applySelectionChange(selection ? [selection] : [], selection);
+    };
+
     const clearComposerState = () => {
         applySelectionChange([], null);
         setPanel(null);
@@ -585,16 +582,8 @@ export function AiChatComposer({
 
     const toggleFeature = (feature: AiChatComposerCapsule, closePanel = true) => {
         const selected = selections.some((selection) => selection.kind === feature.kind);
-        const selection = createSelection(feature);
-        const nextSelections = selected
-            ? selections.filter((selection) => selection.kind !== feature.kind)
-            : [...selections, selection];
-        const nextActiveSelection = selected
-            ? capsule?.kind === feature.kind
-                ? (nextSelections.at(-1) ?? null)
-                : undefined
-            : selection;
-        applySelectionChange(nextSelections, nextActiveSelection);
+
+        applySingleSelection(selected ? null : createSelection(feature));
         if (closePanel) {
             setPanel(null);
             focusInput();
@@ -627,10 +616,9 @@ export function AiChatComposer({
         });
     };
 
-    // 技能以文本前缀写入输入框，重复选择时替换已有前缀。
+    // 技能直接进入胶囊状态，并替换旧的技能或媒体选择。
     const handleSelectToolbarSkill = (item: AiChatComposerSkill) => {
-        const content = value.replace(/^\[技能：[^\]]*\]\s*/, "");
-        updateValue(`[技能：${item.label}] ${content}`);
+        applySingleSelection(capsuleFromSkill(item));
         setSkillPanelOpen(false);
         focusInput();
     };
@@ -657,12 +645,7 @@ export function AiChatComposer({
     const panelContent = panel ? (
         <>
             {panel === "plugins" ? (
-                <ChatInputPluginPanel
-                    items={pluginItems}
-                    onAdd={openToolManagement}
-                    onManage={openToolManagement}
-                    onToggle={togglePlugin}
-                />
+                <ChatInputPluginPanel items={pluginItems} onManage={openToolManagement} onToggle={togglePlugin} />
             ) : panel === "add" ? (
                 <ChatInputAddPanel onClose={() => setPanel(null)} onSelect={handleAddAction} />
             ) : (
@@ -711,6 +694,7 @@ export function AiChatComposer({
                 error={skillsCatalogQuery.isError}
                 loading={skillsCatalogQuery.isPending}
                 onSelect={handleSelectToolbarSkill}
+                selectedSkillKey={effectiveCapsule?.skillId ?? effectiveCapsule?.kind}
                 skills={composerSkills}
             />
         ) : null;

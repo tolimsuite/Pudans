@@ -842,6 +842,14 @@
     white-space: nowrap;
 }
 
+.pluginHint {
+    margin: 0;
+    padding: 0 10px 6px;
+    color: var(--chat-input-faint);
+    font-size: 12px;
+    line-height: 18px;
+}
+
 .pluginFooter {
     display: flex;
     flex-direction: column;
