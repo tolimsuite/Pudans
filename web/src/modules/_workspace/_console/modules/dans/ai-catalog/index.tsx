@@ -25,6 +25,14 @@ import { CapabilityGrid } from "./components/capability-grid";
 import { CatalogEntryDialog } from "./components/catalog-entry-dialog";
 import { CatalogEntryGrid } from "./components/catalog-entry-grid";
 import { CatalogTools } from "./components/catalog-tools";
+import {
+    CATALOG_ENTRY_LAST_USABLE_NOTICE,
+    CATALOG_ENTRY_RISK_NOTICE,
+    SYSTEM_MANAGED_CATALOG_NOTICE,
+    catalogDisableActionLabel,
+    catalogUpdateWouldRemoveLastUsableEntry,
+    isSystemManagedCatalogKind,
+} from "./composables/_catalog";
 
 const TABS = [
     { label: "能力", value: "capabilities" },
@@ -66,12 +74,12 @@ export function AiCatalogView({ readOnly = false }: { readOnly?: boolean }) {
         queryKey: AI_CATALOG_TOOLS_KEY,
     });
     const invalidateEntries = () => void queryClient.invalidateQueries({ queryKey: AI_CATALOG_ENTRIES_KEY });
-    const deleteMutation = useMutation({
+    const disableMutation = useMutation({
         mutationFn: deleteCatalogEntry,
         onError: (error) => prompt.error({ content: consoleErrorMessage(error) }),
         onSuccess: () => {
             invalidateEntries();
-            prompt.success({ content: "目录项已删除。" });
+            prompt.success({ content: "目录项已停用并从展示中移除。" });
         },
     });
     const refresh = () => {
@@ -86,16 +94,36 @@ export function AiCatalogView({ readOnly = false }: { readOnly?: boolean }) {
         setDialogOpen(true);
     };
     const openEdit = (entry: CatalogEntry) => {
+        if (isSystemManagedCatalogKind(entry.catalogKind)) {
+            prompt.warning({ content: SYSTEM_MANAGED_CATALOG_NOTICE });
+            return;
+        }
         setEditing(entry);
         setDialogOpen(true);
     };
-    const confirmDelete = (entry: CatalogEntry) =>
+    const confirmDisable = (entry: CatalogEntry) => {
+        if (isSystemManagedCatalogKind(entry.catalogKind)) {
+            prompt.warning({ content: SYSTEM_MANAGED_CATALOG_NOTICE });
+            return;
+        }
+        if (
+            catalogUpdateWouldRemoveLastUsableEntry(entriesQuery.data ?? [], entry, {
+                ...entry,
+                enabled: false,
+            })
+        ) {
+            prompt.warning({ content: CATALOG_ENTRY_LAST_USABLE_NOTICE });
+            return;
+        }
+
+        const action = catalogDisableActionLabel(entry.catalogKind);
         confirmGlobalDialog({
-            content: `删除后不可恢复，确定删除目录项“${entry.label ?? entry.entryKey ?? entry.id}”吗？`,
-            danger: true,
-            onConfirm: () => deleteMutation.mutate(entry.id),
-            title: "删除目录项",
+            confirmText: action,
+            content: `${CATALOG_ENTRY_RISK_NOTICE} 确定${action}目录项“${entry.label ?? entry.entryKey ?? entry.id}”吗？`,
+            onConfirm: () => disableMutation.mutate(entry.id),
+            title: `${action}目录项`,
         });
+    };
 
     return (
         <DansPage
@@ -151,7 +179,7 @@ export function AiCatalogView({ readOnly = false }: { readOnly?: boolean }) {
                     error={entriesQuery.error}
                     loading={entriesQuery.isPending}
                     onCreate={canManage ? openCreate : undefined}
-                    onDelete={canManage ? confirmDelete : undefined}
+                    onDisable={canManage ? confirmDisable : undefined}
                     onEdit={canManage ? openEdit : undefined}
                     onRetry={() => void entriesQuery.refetch()}
                 />
@@ -164,7 +192,12 @@ export function AiCatalogView({ readOnly = false }: { readOnly?: boolean }) {
                 />
             )}
             {dialogOpen ? (
-                <CatalogEntryDialog entry={editing} onClose={() => setDialogOpen(false)} onSaved={invalidateEntries} />
+                <CatalogEntryDialog
+                    entries={entriesQuery.data ?? []}
+                    entry={editing}
+                    onClose={() => setDialogOpen(false)}
+                    onSaved={invalidateEntries}
+                />
             ) : null}
         </DansPage>
     );

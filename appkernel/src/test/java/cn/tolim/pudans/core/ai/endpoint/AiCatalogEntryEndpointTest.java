@@ -49,7 +49,7 @@ class AiCatalogEntryEndpointTest {
         var entry = catalogEntry();
         when(entries.create(any())).thenReturn(Mono.just(entry));
         when(entries.update(eq(catalogEntryId), any())).thenReturn(Mono.just(entry));
-        when(entries.delete(catalogEntryId)).thenReturn(Mono.empty());
+        when(entries.disable(catalogEntryId)).thenReturn(Mono.just(catalogEntry(false)));
         when(auditLog.recordChild(
                         any(),
                         isNull(),
@@ -129,7 +129,7 @@ class AiCatalogEntryEndpointTest {
                 .recordChild(
                         any(),
                         isNull(),
-                        eq("DELETE_CATALOG_ENTRY"),
+                        eq("DISABLE_CATALOG_ENTRY"),
                         eq("CatalogEntry"),
                         eq(catalogEntryId.toString()),
                         eq("SUCCESS"),
@@ -170,6 +170,10 @@ class AiCatalogEntryEndpointTest {
     }
 
     private CatalogEntry catalogEntry() {
+        return catalogEntry(true);
+    }
+
+    private CatalogEntry catalogEntry(boolean enabled) {
         var now = Instant.parse("2026-11-27T00:00:00Z");
         return new CatalogEntry(
                 catalogEntryId,
@@ -179,7 +183,7 @@ class AiCatalogEntryEndpointTest {
                 null,
                 null,
                 10,
-                true,
+                enabled,
                 Map.of("layout", "grid"),
                 null,
                 null,

@@ -464,6 +464,101 @@ class AiCatalogsTest {
     }
 
     @Test
+    void omitsAudioMediaModeWhenOnlyTheCatalogEntryExists() {
+        var audio = entry("creation_media_mode", "audio", "音频", null, 30, Map.of());
+        when(entries.findActiveByKind(eq("creation_media_mode"), any()))
+                .thenReturn(Flux.just(audio));
+        when(entries.findActiveByKind(eq("creation_operation"), any())).thenReturn(Flux.empty());
+        when(entries.findActiveByKind(eq("creation_parameter_option"), any())).thenReturn(Flux.empty());
+        when(models.findAvailable()).thenReturn(Flux.empty());
+
+        var creation = catalogs.creation(GenerationTask.Operation.SPEECH).block();
+
+        assertThat(creation).isNotNull();
+        assertThat(creation.mediaModes()).isEmpty();
+    }
+
+    @Test
+    void addsAudioMediaModeFromAModelWithoutACatalogEntry() {
+        when(entries.findActiveByKind(anyString(), any())).thenReturn(Flux.empty());
+        when(models.findAvailable())
+                .thenReturn(Flux.just(model(
+                        "audio-model",
+                        Map.of("audio", Map.of()),
+                        Map.of(
+                                "mediaTypes",
+                                Map.of("audio", Map.of("supportedModes", List.of("speech")))))));
+
+        var creation = catalogs.creation(GenerationTask.Operation.SPEECH).block();
+
+        assertThat(creation).isNotNull();
+        assertThat(creation.mediaModes())
+                .extracting(item -> item.id())
+                .containsExactly("audio");
+        assertThat(creation.mediaModes().getFirst().operations())
+                .extracting(item -> item.key())
+                .containsExactly("speech");
+        assertThat(creation.mediaModes().getFirst().models())
+                .extracting(model -> model.logicalName())
+                .containsExactly("audio-model");
+    }
+
+    @Test
+    void derivesOperationsFromModelSchemasWhenCatalogOperationsAreIncomplete() {
+        var mode = entry("creation_media_mode", "image", "自定义图片", null, 10, Map.of());
+        var operation = entry("creation_operation", "text", "文生图", "image", 10, Map.of("badge", "HOT"));
+        when(entries.findActiveByKind(eq("creation_media_mode"), any()))
+                .thenReturn(Flux.just(mode));
+        when(entries.findActiveByKind(eq("creation_operation"), any()))
+                .thenReturn(Flux.just(operation));
+        when(entries.findActiveByKind(eq("creation_parameter_option"), any())).thenReturn(Flux.empty());
+        var schema = Map.<String, Object>of(
+                "mediaTypes",
+                Map.of(
+                        "image",
+                        Map.of("supportedModes", List.of("text", "edit", "reference"))));
+        when(models.findAvailable())
+                .thenReturn(Flux.just(model("image-model", Map.of("image", Map.of()), schema)));
+
+        var creation = catalogs.creation(GenerationTask.Operation.TEXT).block();
+
+        assertThat(creation).isNotNull();
+        var media = creation.mediaModes().getFirst();
+        assertThat(media.label()).isEqualTo("自定义图片");
+        assertThat(media.operations())
+                .extracting(item -> item.key())
+                .containsExactlyInAnyOrder("text", "edit", "reference");
+        assertThat(media.operations())
+                .filteredOn(item -> "text".equals(item.key()))
+                .singleElement()
+                .satisfies(item -> assertThat(item.metadata()).containsEntry("badge", "HOT"));
+        assertThat(media.models().getFirst().supportedModes())
+                .containsExactlyInAnyOrder("text", "edit", "reference");
+    }
+
+    @Test
+    void omitsCatalogOperationsTheModelSchemaDoesNotSupport() {
+        when(entries.findActiveByKind(eq("creation_media_mode"), any())).thenReturn(Flux.empty());
+        when(entries.findActiveByKind(eq("creation_operation"), any()))
+                .thenReturn(Flux.just(
+                        entry("creation_operation", "text", "文生图", "image", 10, Map.of()),
+                        entry("creation_operation", "motion", "运镜", "image", 20, Map.of())));
+        when(entries.findActiveByKind(eq("creation_parameter_option"), any())).thenReturn(Flux.empty());
+        var schema = Map.<String, Object>of(
+                "mediaTypes",
+                Map.of("image", Map.of("supportedModes", List.of("text"))));
+        when(models.findAvailable())
+                .thenReturn(Flux.just(model("image-model", Map.of("image", Map.of()), schema)));
+
+        var creation = catalogs.creation(GenerationTask.Operation.TEXT).block();
+
+        assertThat(creation).isNotNull();
+        assertThat(creation.mediaModes().getFirst().operations())
+                .extracting(item -> item.key())
+                .containsExactly("text");
+    }
+
+    @Test
     void filtersCreationModelsByRequestedMode() {
         when(entries.findActiveByKind(anyString(), any())).thenReturn(Flux.empty());
         when(models.findAvailable())
@@ -568,8 +663,7 @@ class AiCatalogsTest {
         var creation = catalogs.creation(GenerationTask.Operation.TEXT).block();
 
         assertThat(creation).isNotNull();
-        assertThat(creation.mediaModes()).hasSize(1);
-        assertThat(creation.mediaModes().getFirst().models()).isEmpty();
+        assertThat(creation.mediaModes()).isEmpty();
     }
 
     @Test

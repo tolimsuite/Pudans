@@ -34,9 +34,12 @@ import type { CatalogEntry } from "../../composables/_dans";
 import {
     CATALOG_KIND_OPTIONS,
     CATALOG_STATUS_OPTIONS,
+    SYSTEM_MANAGED_CATALOG_NOTICE,
+    catalogDisableActionLabel,
     catalogEntryState,
     catalogEntryStateLabel,
     catalogKindLabel,
+    isSystemManagedCatalogKind,
 } from "../composables/_catalog";
 
 const KIND_ICONS: Record<string, typeof FileSettingIcon> = {
@@ -69,7 +72,7 @@ type CatalogEntryGridProps = {
     error?: unknown;
     loading: boolean;
     onCreate?: () => void;
-    onDelete?: (entry: CatalogEntry) => void;
+    onDisable?: (entry: CatalogEntry) => void;
     onEdit?: (entry: CatalogEntry) => void;
     onRetry: () => void;
 };
@@ -79,7 +82,7 @@ export function CatalogEntryGrid({
     error,
     loading,
     onCreate,
-    onDelete,
+    onDisable,
     onEdit,
     onRetry,
 }: CatalogEntryGridProps) {
@@ -224,7 +227,7 @@ export function CatalogEntryGrid({
                     <CatalogEntryCard
                         entry={entry}
                         key={entry.id}
-                        onDelete={onDelete ? () => onDelete(entry) : undefined}
+                        onDisable={onDisable ? () => onDisable(entry) : undefined}
                         onEdit={onEdit ? () => onEdit(entry) : undefined}
                     />
                 ))}
@@ -235,24 +238,25 @@ export function CatalogEntryGrid({
 
 function CatalogEntryCard({
     entry,
-    onDelete,
+    onDisable,
     onEdit,
 }: {
     entry: CatalogEntry;
-    onDelete?: () => void;
+    onDisable?: () => void;
     onEdit?: () => void;
 }) {
     const Icon = KIND_ICONS[entry.catalogKind ?? ""] ?? FileSettingIcon;
     const state = catalogEntryState(entry);
+    const managed = isSystemManagedCatalogKind(entry.catalogKind);
+    const disableLabel = catalogDisableActionLabel(entry.catalogKind);
     const actions: DropdownOption[] = [
-        ...(onEdit ? [{ content: "编辑目录项", prefixIcon: <EditIcon size={16} />, value: "edit" }] : []),
-        ...(onDelete
+        ...(!managed && onEdit ? [{ content: "编辑目录项", prefixIcon: <EditIcon size={16} />, value: "edit" }] : []),
+        ...(!managed && onDisable
             ? [
                   {
-                      content: "删除目录项",
+                      content: disableLabel,
                       prefixIcon: <DeleteIcon size={16} />,
-                      theme: "error" as const,
-                      value: "delete",
+                      value: "disable",
                   },
               ]
             : []),
@@ -300,8 +304,8 @@ function CatalogEntryCard({
                                     onClick={(item) => {
                                         if (item.value === "edit") {
                                             onEdit?.();
-                                        } else if (item.value === "delete") {
-                                            onDelete?.();
+                                        } else if (item.value === "disable") {
+                                            onDisable?.();
                                         }
                                     }}
                                     options={actions}
@@ -325,12 +329,22 @@ function CatalogEntryCard({
                     <Tag theme="primary" variant="light">
                         {catalogKindLabel(entry.catalogKind)}
                     </Tag>
+                    {managed ? (
+                        <Tag theme="default" variant="light">
+                            系统托管
+                        </Tag>
+                    ) : null}
                     {entry.parentKey ? <Tag variant="outline">上级 {entry.parentKey}</Tag> : null}
                 </div>
 
                 <p className="m-0 line-clamp-2 min-h-10 text-sm text-[var(--td-text-color-secondary)]">
                     {entry.description?.trim() || "暂无说明。"}
                 </p>
+                {managed ? (
+                    <div className="rounded-lg bg-[var(--td-bg-color-secondarycontainer)] px-3 py-2 text-xs leading-5 text-[var(--td-text-color-secondary)]">
+                        {SYSTEM_MANAGED_CATALOG_NOTICE}
+                    </div>
+                ) : null}
 
                 <div className="grid grid-cols-2 gap-3 border-y border-[var(--td-border-level-1-color)] py-3">
                     <CatalogMetric label="排序" value={formatCount(entry.sortOrder ?? 100)} />

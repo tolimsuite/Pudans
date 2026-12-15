@@ -30,7 +30,6 @@ import cn.tolim.pudans.infra.r2dbc.ai.catalog.CatalogEntryRepository;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -159,37 +158,32 @@ public class AiCatalogs {
                     var parameterOptions = tuple.getT3();
                     var available = tuple.getT4();
                     var result = new ArrayList<AiCreationCatalog.AiCreationMediaMode>();
-                    var configuredKeys = new HashSet<String>();
-                    for (var catalogMode : mediaModes) {
-                        if (disabled.contains(catalogMode.key())) {
-                            continue;
-                        }
-                        configuredKeys.add(catalogMode.key());
-                        result.add(creationMode(
-                                catalogMode.key(),
-                                catalogMode.label(),
-                                defaultsByMode.get(catalogMode.key()),
-                                operations,
-                                parameterOptions,
-                                available,
-                                mode,
-                                disabled));
-                    }
                     for (var capability : CREATION_MEDIA_CAPABILITIES) {
-                        if (disabled.contains(capability.code())
-                                || configuredKeys.contains(capability.code())
-                                || available.stream().noneMatch(model -> supports(model, capability.code()))) {
+                        if (disabled.contains(capability.code())) {
                             continue;
                         }
+                        var models = available.stream()
+                                .filter(model -> supports(model, capability.code()))
+                                .map(model -> creationModel(model, capability.code(), disabled))
+                                .filter(model -> !model.supportedModes().isEmpty())
+                                .toList();
+                        if (models.isEmpty()) {
+                            continue;
+                        }
+                        var label = mediaModes.stream()
+                                .filter(item -> capability.code().equals(item.key()))
+                                .map(AiCatalogItem::label)
+                                .filter(StringUtils::hasText)
+                                .findFirst()
+                                .orElse(capability.label());
                         result.add(creationMode(
                                 capability.code(),
-                                capability.label(),
+                                label,
                                 defaultsByMode.get(capability.code()),
                                 operations,
                                 parameterOptions,
-                                available,
-                                mode,
-                                disabled));
+                                models,
+                                mode));
                     }
                     return new AiCreationCatalog(List.copyOf(result));
                 })));
@@ -682,30 +676,56 @@ public class AiCatalogs {
                 }));
     }
 
-    // 模式过滤同时作用于操作、参数与模型，避免出现不可用组合。
+    // 请求模式只收敛模型列表，媒体与操作能力统一来自可用模型的参数声明。
     private static AiCreationCatalog.AiCreationMediaMode creationMode(
             String key,
             String label,
             UUID defaultModelId,
             List<AiCatalogItem> operations,
             List<AiCatalogItem> parameterOptions,
-            List<AiModel> available,
-            GenerationTask.Operation mode,
-            Set<String> disabled) {
-        var modeOperations = operations.stream()
-                .filter(item -> key.equals(item.parentKey()))
-                .toList();
+            List<AiCreationCatalog.AiCreationModel> models,
+            GenerationTask.Operation mode) {
+        var modeOperations = operationItems(key, models, operations);
         var modeOptions = parameterOptions.stream()
                 .filter(item -> key.equals(item.parentKey()))
                 .toList();
-        var modeModels = available.stream()
-                .filter(model -> supports(model, key))
-                .map(model -> creationModel(model, key, disabled))
-                .filter(model -> !model.supportedModes().isEmpty())
+        var modeModels = models.stream()
                 .filter(model -> mode == null || model.supportedModes().contains(mode.getCode()))
                 .toList();
         return new AiCreationCatalog.AiCreationMediaMode(
                 key, label, defaultModelId, modeOperations, modeOptions, modeModels);
+    }
+
+    // 操作以模型声明为准，目录项只在同名操作上补充展示元数据。
+    private static List<AiCatalogItem> operationItems(
+            String key,
+            List<AiCreationCatalog.AiCreationModel> models,
+            List<AiCatalogItem> catalogOperations) {
+        var supported = new LinkedHashSet<String>();
+        models.forEach(model -> supported.addAll(model.supportedModes()));
+        var configured = new LinkedHashMap<String, AiCatalogItem>();
+        for (var item : catalogOperations) {
+            if (key.equals(item.parentKey()) && supported.contains(item.key())) {
+                configured.putIfAbsent(item.key(), item);
+            }
+        }
+        var result = new ArrayList<AiCatalogItem>();
+        for (var operation : GenerationTask.Operation.values()) {
+            if (!supported.contains(operation.getCode())) {
+                continue;
+            }
+            var item = configured.get(operation.getCode());
+            result.add(item == null
+                    ? new AiCatalogItem(
+                            operation.getCode(),
+                            operation.getCode(),
+                            null,
+                            key,
+                            operation.ordinal(),
+                            Map.of())
+                    : item);
+        }
+        return List.copyOf(result);
     }
 
     // 未知媒体类型返回空模式，避免抛异常破坏整个目录。
