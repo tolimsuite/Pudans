@@ -11,6 +11,10 @@ import {
     type AiQuotaAssignmentUpdateRequest,
     type AiQuotaPlanCreateRequest,
     type AiQuotaPlanUpdateRequest,
+    type Activity as ApiActivity,
+    type ActivitySubmission as ApiActivitySubmission,
+    type ActivitySubmissionPage as ApiActivitySubmissionPage,
+    type ActivityUpsertRequest as ApiActivityUpsertRequest,
     type AiChannel as ApiAiChannel,
     type AiChannelModel as ApiAiChannelModel,
     type AiChannelTestResult as ApiAiChannelTestResult,
@@ -24,8 +28,12 @@ import {
     type AiQuotaPlan as ApiAiQuotaPlan,
     type AiToolDescriptor as ApiAiToolDescriptor,
     type CatalogEntry as ApiCatalogEntry,
+    type Template as ApiTemplate,
+    type TemplateReviewRequest as ApiTemplateReviewRequest,
     type CatalogEntryCreateRequest,
     type CatalogEntryUpdateRequest,
+    type DraftCreateRequest,
+    type TemplateUpdateRequest,
     apiClient,
     axiosInstance,
 } from "@pudans-dev/api-client";
@@ -420,37 +428,13 @@ export type Subject = {
     workspaceId?: string;
 };
 
-export type ActivitySubmission = {
-    activityId?: string;
-    createdAt?: string;
-    id: string;
-    ownerId?: string;
-    reviewNote?: string;
-    reviewedAt?: string;
-    status?: string;
-    submittedAt?: string;
-    updatedAt?: string;
-    workId?: string;
-    workspaceId?: string;
-};
+export type ActivitySubmission = ApiActivitySubmission & { id: string };
 
-type ActivitySubmissionPage = {
+export type ActivitySubmissionPage = Omit<ApiActivitySubmissionPage, "items"> & {
     items?: ActivitySubmission[];
-    limit?: number;
-    nextCursor?: string;
 };
 
-export type ActivityUpsertInput = {
-    categoryKey?: string;
-    coverAssetId?: string;
-    description?: string;
-    endsAt?: string;
-    official?: boolean;
-    rules?: string;
-    startsAt?: string;
-    templateId?: string;
-    title?: string;
-};
+export type ActivityUpsertInput = ApiActivityUpsertRequest;
 
 export type VoiceProfile = {
     consentReference?: string;
@@ -509,70 +493,30 @@ export type Work = {
     visibility?: string;
 };
 
-export type Template = {
-    categoryKey?: string;
-    coverAssetId?: string;
-    createdAt?: string;
-    description?: string;
-    id: string;
-    mediaType?: string;
-    metadata?: Record<string, unknown>;
-    name?: string;
-    ownerId?: string;
-    parameterSchema?: Record<string, unknown>;
-    prompt?: string;
-    publishedAt?: string;
-    settings?: Record<string, unknown>;
-    status?: string;
-    tags?: string[];
-    title?: string;
-    updatedAt?: string;
-    visibility?: string;
-    workspaceId?: string;
+export type Template = ApiTemplate & { id: string };
+
+export type TemplateUpdateInput = Omit<TemplateUpdateRequest, "parameterSchema" | "settings"> & {
+    parameterSchema?: JsonObject;
+    settings?: JsonObject;
 };
 
-export type TemplateUpdateInput = {
-    categoryKey?: string;
-    coverAssetId?: string;
-    description?: string;
-    parameterSchema?: Record<string, unknown>;
-    prompt?: string;
-    settings?: Record<string, unknown>;
-    tags?: string[];
-    title?: string;
-};
-
-export type TemplateCreateInput = {
+export type TemplateCreateInput = Omit<
+    DraftCreateRequest,
+    "coverAssetId" | "mediaType" | "parameterSchema" | "prompt" | "settings" | "title"
+> & {
     categoryKey?: string;
     coverAssetId: string;
-    description?: string;
     mediaType: "image" | "video";
-    parameterSchema?: Record<string, unknown>;
+    parameterSchema?: JsonObject;
     prompt: string;
-    settings?: Record<string, unknown>;
-    tags?: string[];
+    settings?: JsonObject;
     title: string;
 };
 
-export type Activity = {
-    categoryKey?: string;
-    coverAssetId?: string;
-    coverUrl?: string | null;
-    createdAt?: string;
-    description?: string;
-    endsAt?: string;
+export type Activity = ApiActivity & {
     id: string;
-    official?: boolean;
-    ownerId?: string;
+    categoryKey?: string;
     prizes?: string;
-    rules?: string;
-    startsAt?: string;
-    status?: string;
-    templateId?: string;
-    title?: string;
-    updatedAt?: string;
-    visibility?: string;
-    workspaceId?: string;
 };
 
 async function getCollection<T>(path: string, params?: Record<string, unknown>): Promise<T[]> {
@@ -1017,51 +961,91 @@ export async function listTemplates(
     category?: string | null,
     status?: string,
     cursor?: string | null,
+    q?: string,
+    mediaType?: string,
 ): Promise<PageResponse<Template>> {
-    return getPage<Template>("/templates/-/all", {
+    const response = await apiClient.creationContent.listAllTemplates({
         category: category ?? undefined,
         cursor: cursor ?? undefined,
         limit,
+        mediaType,
+        q: q?.trim() || undefined,
         status,
     });
+
+    return {
+        items: (response.data.items ?? []) as Template[],
+        nextCursor: response.data.nextCursor,
+    };
 }
 
 export async function createTemplate(input: TemplateCreateInput): Promise<Template> {
-    return (
-        await axiosInstance.post<Template>(`${API_ROOT}/templates`, input, {
-            headers: csrfHeaders(),
-        })
-    ).data;
+    const response = await apiClient.creationContent.createTemplate(
+        { draftCreateRequest: input as DraftCreateRequest },
+        { headers: csrfHeaders() },
+    );
+
+    return response.data as Template;
 }
 
 export async function updateTemplate(id: string, input: TemplateUpdateInput): Promise<Template> {
-    return (await axiosInstance.put<Template>(`${API_ROOT}/templates/${encodeURIComponent(id)}`, input)).data;
+    const response = await apiClient.creationContent.updateTemplate(
+        { name: id, templateUpdateRequest: input as TemplateUpdateRequest },
+        { headers: csrfHeaders() },
+    );
+
+    return response.data as Template;
 }
 
-export async function listActivities(limit = 100, cursor?: string | null): Promise<PageResponse<Activity>> {
-    return getPage<Activity>("/activities/-/all", { cursor: cursor ?? undefined, limit });
+export async function listActivities(
+    limit = 100,
+    cursor?: string | null,
+    q?: string,
+    status?: string,
+    category?: string,
+): Promise<PageResponse<Activity>> {
+    return (
+        await apiClient.activity.listAllActivities({
+            category,
+            cursor: cursor ?? undefined,
+            limit,
+            q: q?.trim() || undefined,
+            status,
+        })
+    ).data as PageResponse<Activity>;
 }
 
 export async function createActivity(input: ActivityUpsertInput): Promise<Activity> {
-    return (await axiosInstance.post<Activity>(`${API_ROOT}/activities/-/create`, input)).data;
+    const response = await apiClient.activity.createActivity(
+        { activityUpsertRequest: input },
+        { headers: csrfHeaders() },
+    );
+
+    return response.data as Activity;
 }
 
 export async function updateActivity(id: string, input: ActivityUpsertInput): Promise<Activity> {
-    return (await axiosInstance.put<Activity>(`${API_ROOT}/activities/${encodeURIComponent(id)}`, input)).data;
+    const response = await apiClient.activity.updateActivity(
+        { activityUpsertRequest: input, name: id },
+        { headers: csrfHeaders() },
+    );
+
+    return response.data as Activity;
 }
 
 export async function listActivitySubmissions(
     activityId: string,
-    status?: string,
-    limit = 100,
-): Promise<ActivitySubmission[]> {
+    options: { cursor?: string | null; limit?: number; q?: string; status?: string } = {},
+): Promise<ActivitySubmissionPage> {
     return (
-        (
-            await axiosInstance.get<ActivitySubmissionPage>(`${API_ROOT}/activities/${activityId}/submission-queue`, {
-                params: { limit, status },
-            })
-        ).data.items ?? []
-    );
+        await apiClient.activity.listActivitySubmissionQueue({
+            cursor: options.cursor ?? undefined,
+            limit: options.limit ?? 100,
+            name: activityId,
+            q: options.q?.trim() || undefined,
+            status: options.status,
+        })
+    ).data as ActivitySubmissionPage;
 }
 
 export async function reviewActivitySubmission(
@@ -1070,12 +1054,20 @@ export async function reviewActivitySubmission(
     action: "approve" | "reject",
     reviewNote?: string,
 ): Promise<ActivitySubmission> {
-    return (
-        await axiosInstance.post<ActivitySubmission>(
-            `${API_ROOT}/activities/${activityId}/submission-queue/${submissionId}/${action}`,
-            { reviewNote },
-        )
-    ).data;
+    const request = { activitySubmissionReviewRequest: { reviewNote } };
+    const options = { headers: csrfHeaders() };
+    const response =
+        action === "approve"
+            ? await apiClient.activity.approveActivitySubmission(
+                  { name: activityId, submissionId, ...request },
+                  options,
+              )
+            : await apiClient.activity.rejectActivitySubmission(
+                  { name: activityId, submissionId, ...request },
+                  options,
+              );
+
+    return response.data as ActivitySubmission;
 }
 
 export type ContentKind = "activities" | "templates" | "works";
@@ -1083,24 +1075,32 @@ export type ContentKind = "activities" | "templates" | "works";
 export type ContentReviewAction = "approve" | "archive" | "publish" | "reject" | "unpublish";
 
 export async function changeContentStatus(kind: ContentKind, id: string, action: ContentReviewAction): Promise<void> {
-    await axiosInstance.post(`${API_ROOT}/${kind}/${id}/${action}`);
+    await axiosInstance.post(`${API_ROOT}/${kind}/${id}/${action}`, undefined, { headers: csrfHeaders() });
 }
 
-export type TemplateReviewInput = {
-    reviewNote?: string;
-};
+export type TemplateReviewInput = Pick<ApiTemplateReviewRequest, "reviewNote">;
+
+export async function approveAndPublishTemplate(id: string): Promise<Template> {
+    const response = await apiClient.creationContent.approveAndPublishTemplate(
+        { name: id },
+        { headers: csrfHeaders() },
+    );
+
+    return response.data as Template;
+}
 
 export async function rejectTemplate(id: string, input: TemplateReviewInput): Promise<Template> {
-    return (
-        await axiosInstance.post<Template>(`${API_ROOT}/templates/${encodeURIComponent(id)}/reject`, input, {
-            headers: csrfHeaders(),
-        })
-    ).data;
+    const response = await apiClient.creationContent.rejectTemplate(
+        { name: id, templateReviewRequest: input },
+        { headers: csrfHeaders() },
+    );
+
+    return response.data as Template;
 }
 
 // 软删除作品，删除后从全部读取路径隐藏。
 export async function deleteWork(id: string): Promise<void> {
-    await axiosInstance.delete(`${API_ROOT}/works/${encodeURIComponent(id)}`);
+    await axiosInstance.delete(`${API_ROOT}/works/${encodeURIComponent(id)}`, { headers: csrfHeaders() });
 }
 
 // 管理端音色列表包含归档和停用记录，供巡检与恢复使用。

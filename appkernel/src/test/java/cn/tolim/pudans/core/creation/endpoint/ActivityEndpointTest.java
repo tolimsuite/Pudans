@@ -4,6 +4,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -19,6 +20,7 @@ import cn.tolim.pudans.contract.creation.dto.CreatorFollowResult;
 import cn.tolim.pudans.contract.creation.dto.WorkPage;
 import cn.tolim.pudans.core.creation.content.Activities;
 import cn.tolim.pudans.core.creation.content.Creators;
+import cn.tolim.pudans.core.rbac.permission.UiPermissions;
 import cn.tolim.pudans.infra.utils.ReactiveRequestIdentity;
 import cn.tolim.pudans.infra.utils.RequestIdentity;
 import java.time.Instant;
@@ -53,13 +55,17 @@ class ActivityEndpointTest {
     @Mock
     CreationAudit audits;
 
+    @Mock
+    UiPermissions uiPermissions;
+
     private WebTestClient client;
 
     @BeforeEach
     void setUp() {
-        var endpoint = new ActivityEndpoint(activities, creators, identity, audits);
+        var endpoint = new ActivityEndpoint(activities, creators, identity, audits, uiPermissions);
         client = WebTestClient.bindToRouterFunction(endpoint.endpoint()).build();
         lenient().when(audits.record(any(), any(), any(), any(), anyMap())).thenReturn(Mono.empty());
+        lenient().when(uiPermissions.uiPermissionsOf(any())).thenReturn(Mono.just(List.of(UiPermissions.ALL_UI_PERMISSIONS)));
     }
 
     @Test
@@ -247,7 +253,8 @@ class ActivityEndpointTest {
                 null,
                 true,
                 NOW.plusSeconds(3600),
-                NOW.plusSeconds(7200));
+                NOW.plusSeconds(7200),
+                "一等奖");
         var activity = new Activity(
                 activityId,
                 "alice",
@@ -264,9 +271,11 @@ class ActivityEndpointTest {
                 request.startsAt(),
                 request.endsAt(),
                 NOW,
-                NOW);
+                NOW,
+                "一等奖",
+                null);
         when(identity.resolve(any())).thenReturn(Mono.just(ALICE));
-        when(activities.create(ALICE, request)).thenReturn(Mono.just(activity));
+        when(activities.create(ALICE, request, true)).thenReturn(Mono.just(activity));
 
         client.post()
                 .uri("/activities/-/create")
@@ -277,7 +286,9 @@ class ActivityEndpointTest {
                 .isCreated()
                 .expectBody()
                 .jsonPath("$.id")
-                .isEqualTo(activityId.toString());
+                .isEqualTo(activityId.toString())
+                .jsonPath("$.prizes")
+                .isEqualTo("一等奖");
 
         verify(audits).record(
                 any(), eq("CREATE_ACTIVITY"), eq("Activity"), eq(activityId.toString()), anyMap());
@@ -306,7 +317,7 @@ class ActivityEndpointTest {
                 NOW,
                 NOW);
         when(identity.resolve(any())).thenReturn(Mono.just(ALICE));
-        when(activities.update(ALICE, activityId, request)).thenReturn(Mono.just(activity));
+        when(activities.update(ALICE, activityId, request, true)).thenReturn(Mono.just(activity));
 
         client.put()
                 .uri("/activities/{id}", activityId)
@@ -338,9 +349,10 @@ class ActivityEndpointTest {
                 null,
                 NOW,
                 NOW);
-        when(activities.submissions(activityId, "submitted", null, null))
+        when(activities.submissions(activityId, null, "submitted", null, null))
                 .thenReturn(Mono.just(new ActivitySubmissionPage(
                         List.of(submission), "next", 20, null)));
+        when(identity.resolve(any())).thenReturn(Mono.just(ALICE));
 
         client.get()
                 .uri("/activities/{id}/submission-queue?status=submitted", activityId)
@@ -352,6 +364,39 @@ class ActivityEndpointTest {
                 .isEqualTo(submission.id().toString())
                 .jsonPath("$.nextCursor")
                 .isEqualTo("next");
+    }
+
+    @Test
+    void rejectsSubmissionQueueWithoutReviewPermission() {
+        var activityId = UUID.randomUUID();
+        when(identity.resolve(any())).thenReturn(Mono.just(ALICE));
+        when(uiPermissions.uiPermissionsOf(ALICE.ownerId())).thenReturn(Mono.just(List.of()));
+
+        client.get()
+                .uri("/activities/{id}/submission-queue", activityId)
+                .exchange()
+                .expectStatus()
+                .isForbidden();
+
+        verify(activities, never()).submissions(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void rejectsSubmissionReviewWithoutReviewPermission() {
+        var activityId = UUID.randomUUID();
+        var submissionId = UUID.randomUUID();
+        when(identity.resolve(any())).thenReturn(Mono.just(ALICE));
+        when(uiPermissions.uiPermissionsOf(ALICE.ownerId())).thenReturn(Mono.just(List.of()));
+
+        client.post()
+                .uri("/activities/{id}/submission-queue/{submissionId}/approve", activityId, submissionId)
+                .contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(new ActivitySubmissionReviewRequest(null))
+                .exchange()
+                .expectStatus()
+                .isForbidden();
+
+        verify(activities, never()).reviewSubmission(any(), any(), any(), any());
     }
 
     @Test
@@ -382,6 +427,7 @@ class ActivityEndpointTest {
                 submission.createdAt(),
                 NOW);
         var request = new ActivitySubmissionReviewRequest("通过");
+        when(identity.resolve(any())).thenReturn(Mono.just(ALICE));
         when(activities.reviewSubmission(
                         activityId,
                         submission.id(),

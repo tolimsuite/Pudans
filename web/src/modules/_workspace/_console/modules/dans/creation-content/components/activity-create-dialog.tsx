@@ -1,16 +1,24 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 
-import { Alert, DatePicker, Form, Input, Textarea } from "tdesign-react";
+import { useQuery } from "@tanstack/react-query";
+import { Alert, Button, DatePicker, Form, Input, Select, Switch, Textarea } from "tdesign-react";
 
 import { GlobalDialog } from "@/components/ui";
 import { useMessagePrompt } from "@/hooks/ui/use-message-prompt";
 import { consoleErrorMessage } from "@/modules/_workspace/_console/composables/_errors";
 import { IdentityDialogFooter } from "@/modules/_workspace/_console/modules/identity/components/identity-dialog-footer";
+import { listPublicTemplates } from "@/modules/_workspace/_index/modules/create/composables/_public-content";
 
 import { dateTimeInputValue, instantValue } from "../../composables/_billing-meta";
-import { type Activity, type ActivityUpsertInput, createActivity, updateActivity } from "../../composables/_dans";
+import {
+    type Activity,
+    type ActivityUpsertInput,
+    createActivity,
+    listAssets,
+    updateActivity,
+} from "../../composables/_dans";
 import { useExploreCategoryOptions } from "../composables/_explore-categories";
 import { ExploreCategoryField } from "./explore-category-field";
 
@@ -22,10 +30,14 @@ type ActivityCreateDialogProps = {
 
 type ActivityCreateForm = {
     categoryKey?: string;
+    coverAssetId?: string;
     description?: string;
     endsAt?: string;
+    official?: boolean;
+    prizes?: string;
     rules?: string;
     startsAt?: string;
+    templateId?: string;
     title?: string;
 };
 
@@ -36,6 +48,32 @@ export function ActivityCreateDialog({ activity, onClose, onSaved }: ActivityCre
     const [pending, setPending] = useState(false);
     const editing = Boolean(activity);
     const categoriesQuery = useExploreCategoryOptions();
+    const coverAssetsQuery = useQuery({
+        queryFn: () => listAssets(100, "image"),
+        queryKey: ["dans", "creation", "activity-cover-assets"],
+    });
+    const templatesQuery = useQuery({
+        queryFn: () => listPublicTemplates({ limit: 100 }),
+        queryKey: ["dans", "creation", "activity-template-options"],
+    });
+    const coverOptions = useMemo(
+        () =>
+            (coverAssetsQuery.data?.items ?? []).flatMap((asset) =>
+                asset.id ? [{ label: asset.name?.trim() || asset.id, value: asset.id }] : [],
+            ),
+        [coverAssetsQuery.data],
+    );
+    const templateOptions = useMemo(() => {
+        const options = (templatesQuery.data?.items ?? []).flatMap((template) =>
+            template.id ? [{ label: template.title?.trim() || template.name || template.id, value: template.id }] : [],
+        );
+
+        if (activity?.templateId && !options.some((option) => option.value === activity.templateId)) {
+            options.unshift({ label: "当前模板", value: activity.templateId });
+        }
+
+        return options;
+    }, [activity, templatesQuery.data]);
 
     const submit = async (values: ActivityCreateForm) => {
         const title = values.title?.trim();
@@ -47,13 +85,14 @@ export function ActivityCreateDialog({ activity, onClose, onSaved }: ActivityCre
 
         const input: ActivityUpsertInput = {
             categoryKey: values.categoryKey || undefined,
-            coverAssetId: activity?.coverAssetId,
+            coverAssetId: values.coverAssetId || undefined,
             description: values.description?.trim() || undefined,
             endsAt: instantValue(values.endsAt),
-            official: activity?.official,
+            official: values.official ?? true,
+            prizes: values.prizes?.trim() || undefined,
             rules: values.rules?.trim() || undefined,
             startsAt: instantValue(values.startsAt),
-            templateId: activity?.templateId,
+            templateId: values.templateId || undefined,
             title,
         };
 
@@ -103,10 +142,14 @@ export function ActivityCreateDialog({ activity, onClose, onSaved }: ActivityCre
                 form={form}
                 initialData={{
                     categoryKey: activity?.categoryKey,
+                    coverAssetId: activity?.coverAssetId,
                     description: activity?.description ?? "",
                     endsAt: dateTimeInputValue(activity?.endsAt),
+                    official: activity?.official ?? true,
+                    prizes: activity?.prizes ?? "",
                     rules: activity?.rules ?? "",
                     startsAt: dateTimeInputValue(activity?.startsAt),
+                    templateId: activity?.templateId,
                     title: activity?.title ?? "",
                 }}
                 labelAlign="top"
@@ -138,6 +181,10 @@ export function ActivityCreateDialog({ activity, onClose, onSaved }: ActivityCre
                     <Input maxlength={512} placeholder="请输入活动标题" />
                 </Form.FormItem>
 
+                <Form.FormItem label="官方活动" name="official">
+                    <Switch />
+                </Form.FormItem>
+
                 <ExploreCategoryField
                     error={categoriesQuery.error}
                     help="分类来自平台的活动分类目录。"
@@ -155,6 +202,54 @@ export function ActivityCreateDialog({ activity, onClose, onSaved }: ActivityCre
                 <Form.FormItem label="活动规则" name="rules">
                     <Textarea autosize={{ maxRows: 8, minRows: 4 }} placeholder="填写投稿要求、评选规则等" />
                 </Form.FormItem>
+
+                <Form.FormItem label="奖品设置" name="prizes">
+                    <Textarea autosize={{ maxRows: 6, minRows: 3 }} placeholder="填写奖品名称、数量或发放说明" />
+                </Form.FormItem>
+
+                <Form.FormItem help="可选，从平台资产库选择图片资产。" label="活动封面" name="coverAssetId">
+                    <Select
+                        clearable
+                        filterable
+                        loading={coverAssetsQuery.isPending}
+                        options={coverOptions}
+                        placeholder={coverAssetsQuery.isError ? "封面资产加载失败，可稍后重试" : "选择活动封面图片"}
+                    />
+                </Form.FormItem>
+                {coverAssetsQuery.isError ? (
+                    <Alert
+                        className="mb-4"
+                        message={`封面资产加载失败：${consoleErrorMessage(coverAssetsQuery.error)}`}
+                        operation={
+                            <Button onClick={() => void coverAssetsQuery.refetch()} size="small" variant="text">
+                                重试
+                            </Button>
+                        }
+                        theme="error"
+                    />
+                ) : null}
+
+                <Form.FormItem help="可选，只会列出当前身份可见的公开模板。" label="活动模板" name="templateId">
+                    <Select
+                        clearable
+                        filterable
+                        loading={templatesQuery.isPending}
+                        options={templateOptions}
+                        placeholder={templatesQuery.isError ? "模板加载失败，可稍后重试" : "选择活动使用的模板"}
+                    />
+                </Form.FormItem>
+                {templatesQuery.isError ? (
+                    <Alert
+                        className="mb-4"
+                        message={`活动模板加载失败：${consoleErrorMessage(templatesQuery.error)}`}
+                        operation={
+                            <Button onClick={() => void templatesQuery.refetch()} size="small" variant="text">
+                                重试
+                            </Button>
+                        }
+                        theme="error"
+                    />
+                ) : null}
 
                 <div className="grid gap-x-4 md:grid-cols-2">
                     <Form.FormItem

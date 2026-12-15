@@ -18,21 +18,21 @@ public class ActivityRepository {
     // 活动写入集中在此，新增字段必须同步调整列与占位符。
     private static final String INSERT_SQL = """
             INSERT INTO activities (
-                id, owner_id, workspace_id, title, description, category_key, rules,
+                id, owner_id, workspace_id, title, description, category_key, rules, prizes,
                 cover_asset_id, template_id, status, visibility, official, starts_at,
                 ends_at, created_at, updated_at)
             VALUES (
-                :id, :ownerId, :workspaceId, :title, :description, :categoryKey, :rules,
+                :id, :ownerId, :workspaceId, :title, :description, :categoryKey, :rules, :prizes,
                 CAST(:coverAssetId AS uuid), CAST(:templateId AS uuid), :status,
                 :visibility, :official, CAST(:startsAt AS timestamptz),
                 CAST(:endsAt AS timestamptz), :createdAt, :updatedAt)
-            RETURNING id, owner_id, workspace_id, title, description, category_key, rules,
+            RETURNING id, owner_id, workspace_id, title, description, category_key, rules, prizes,
                 cover_asset_id, template_id, status, visibility, official, starts_at,
                 ends_at, created_at, updated_at
             """;
 
     private static final String FIND_SQL = """
-            SELECT id, owner_id, workspace_id, title, description, category_key, rules,
+            SELECT id, owner_id, workspace_id, title, description, category_key, rules, prizes,
                 cover_asset_id, template_id, status, visibility, official, starts_at,
                 ends_at, created_at, updated_at
             FROM activities
@@ -40,7 +40,7 @@ public class ActivityRepository {
             """;
 
     private static final String FEED_SQL = """
-            SELECT id, owner_id, workspace_id, title, description, category_key, rules,
+            SELECT id, owner_id, workspace_id, title, description, category_key, rules, prizes,
                 cover_asset_id, template_id, status, visibility, official, starts_at,
                 ends_at, created_at, updated_at
             FROM activities
@@ -49,7 +49,8 @@ public class ActivityRepository {
                 AND official = TRUE
                 AND (CAST(:q AS varchar) IS NULL
                     OR COALESCE(title, '') ILIKE :q ESCAPE '!'
-                    OR COALESCE(description, '') ILIKE :q ESCAPE '!')
+                    OR COALESCE(description, '') ILIKE :q ESCAPE '!'
+                    OR COALESCE(prizes, '') ILIKE :q ESCAPE '!')
                 AND (CAST(:categoryKey AS varchar) IS NULL OR category_key = :categoryKey)
                 AND (CAST(:cursorTime AS timestamptz) IS NULL
                     OR (COALESCE(starts_at, created_at), id) <
@@ -64,6 +65,7 @@ public class ActivityRepository {
                    description = :description,
                    category_key = :categoryKey,
                    rules = :rules,
+                   prizes = :prizes,
                    cover_asset_id = CAST(:coverAssetId AS uuid),
                    template_id = CAST(:templateId AS uuid),
                    official = :official,
@@ -72,7 +74,7 @@ public class ActivityRepository {
                    updated_at = :updatedAt
              WHERE id = :id
               AND status NOT IN (:publishedStatus, :approvedStatus, :archivedStatus)
-            RETURNING id, owner_id, workspace_id, title, description, category_key, rules,
+            RETURNING id, owner_id, workspace_id, title, description, category_key, rules, prizes,
                 cover_asset_id, template_id, status, visibility, official, starts_at,
                 ends_at, created_at, updated_at
             """;
@@ -83,19 +85,21 @@ public class ActivityRepository {
                    visibility = :visibility,
                    updated_at = :updatedAt
              WHERE id = :id
-            RETURNING id, owner_id, workspace_id, title, description, category_key, rules,
+               AND status = :expectedStatus
+            RETURNING id, owner_id, workspace_id, title, description, category_key, rules, prizes,
                 cover_asset_id, template_id, status, visibility, official, starts_at,
                 ends_at, created_at, updated_at
             """;
 
     private static final String ALL_SQL = """
-            SELECT id, owner_id, workspace_id, title, description, category_key, rules,
+            SELECT id, owner_id, workspace_id, title, description, category_key, rules, prizes,
                 cover_asset_id, template_id, status, visibility, official, starts_at,
                 ends_at, created_at, updated_at
             FROM activities
             WHERE (CAST(:q AS varchar) IS NULL
                     OR COALESCE(title, '') ILIKE :q ESCAPE '!'
-                    OR COALESCE(description, '') ILIKE :q ESCAPE '!')
+                    OR COALESCE(description, '') ILIKE :q ESCAPE '!'
+                    OR COALESCE(prizes, '') ILIKE :q ESCAPE '!')
                 AND (CAST(:categoryKey AS varchar) IS NULL OR category_key = :categoryKey)
                 AND (CAST(:status AS varchar) IS NULL OR status = :status)
                 AND (CAST(:cursorTime AS timestamptz) IS NULL
@@ -117,6 +121,7 @@ public class ActivityRepository {
         spec = bindNullable(spec, "description", activity.description(), String.class);
         spec = bindNullable(spec, "categoryKey", activity.categoryKey(), String.class);
         spec = bindNullable(spec, "rules", activity.rules(), String.class);
+        spec = bindNullable(spec, "prizes", activity.prizes(), String.class);
         spec = bindNullable(spec, "coverAssetId", activity.coverAssetId(), UUID.class);
         spec = bindNullable(spec, "templateId", activity.templateId(), UUID.class);
         spec = spec.bind("status", activity.status())
@@ -141,6 +146,7 @@ public class ActivityRepository {
         spec = bindNullable(spec, "description", activity.description(), String.class);
         spec = bindNullable(spec, "categoryKey", activity.categoryKey(), String.class);
         spec = bindNullable(spec, "rules", activity.rules(), String.class);
+        spec = bindNullable(spec, "prizes", activity.prizes(), String.class);
         spec = bindNullable(spec, "coverAssetId", activity.coverAssetId(), UUID.class);
         spec = bindNullable(spec, "templateId", activity.templateId(), UUID.class);
         spec = spec.bind("official", activity.official())
@@ -194,10 +200,11 @@ public class ActivityRepository {
     }
 
     public Mono<Activity> updateStatus(
-            UUID id, String status, String visibility, Instant updatedAt) {
+            UUID id, String expectedStatus, String status, String visibility, Instant updatedAt) {
         return databaseClient
                 .sql(UPDATE_STATUS_SQL)
                 .bind("id", id)
+                .bind("expectedStatus", expectedStatus)
                 .bind("status", status)
                 .bind("visibility", visibility)
                 .bind("updatedAt", CreationRows.offset(updatedAt))
@@ -251,7 +258,9 @@ public class ActivityRepository {
                 CreationRows.instant(row, "starts_at"),
                 CreationRows.instant(row, "ends_at"),
                 CreationRows.instant(row, "created_at"),
-                CreationRows.instant(row, "updated_at"));
+                CreationRows.instant(row, "updated_at"),
+                row.get("prizes", String.class),
+                null);
     }
 
     // 统一绑定可空参数，避免 R2DBC 对 null 的类型推断失败。
