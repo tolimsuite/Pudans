@@ -120,6 +120,21 @@ public class WorkRepository {
                 created_at, updated_at
             """;
 
+    private static final String UPDATE_TEMPLATE_SQL = """
+            UPDATE works
+               SET template_id = COALESCE(CAST(:templateId AS uuid), template_id),
+                   updated_at = :updatedAt
+             WHERE id = :id
+               AND deleted_at IS NULL
+               AND (template_id IS NULL OR template_id = CAST(:templateId AS uuid))
+            RETURNING id, owner_id, workspace_id, title, description, category_key, cover_asset_id,
+                primary_asset_id, template_id, activity_id, remixed_from_work_id,
+                tags_jsonb::text AS tags_json, metadata_jsonb::text AS metadata_json,
+                status, visibility, view_count,
+                like_count, favorite_count, share_count, remix_count, published_at,
+                created_at, updated_at
+            """;
+
     private static final String ALL_SQL = """
             SELECT id, owner_id, workspace_id, title, description, category_key, cover_asset_id,
                 primary_asset_id, template_id, activity_id, remixed_from_work_id,
@@ -133,7 +148,13 @@ public class WorkRepository {
                     OR COALESCE(title, '') ILIKE :q ESCAPE '!'
                     OR COALESCE(description, '') ILIKE :q ESCAPE '!')
                 AND (CAST(:templateId AS uuid) IS NULL OR template_id = :templateId)
-                AND (CAST(:activityId AS uuid) IS NULL OR activity_id = :activityId)
+                AND (CAST(:activityId AS uuid) IS NULL
+                    OR EXISTS (
+                        SELECT 1
+                        FROM activity_submissions submission
+                        WHERE submission.work_id = works.id
+                            AND submission.activity_id = :activityId
+                            AND submission.status = :approvedSubmissionStatus))
                 AND (CAST(:creator AS varchar) IS NULL OR owner_id = :creator)
                 AND (CAST(:categoryKey AS varchar) IS NULL OR category_key = :categoryKey)
                 AND (CAST(:cursorTime AS timestamptz) IS NULL
@@ -156,6 +177,9 @@ public class WorkRepository {
                 AND status = :publishedStatus
                 AND visibility = :publicVisibility
                 AND published_at IS NOT NULL
+                AND (CAST(:q AS varchar) IS NULL
+                    OR COALESCE(title, '') ILIKE :q ESCAPE '!'
+                    OR COALESCE(description, '') ILIKE :q ESCAPE '!')
                 AND (CAST(:cursorTime AS timestamptz) IS NULL
                     OR (published_at, id) <
                        (CAST(:cursorTime AS timestamptz), CAST(:cursorId AS uuid)))
@@ -205,7 +229,15 @@ public class WorkRepository {
                 AND (
                     owner_id = :ownerId
                     OR (CAST(:templateId AS uuid) IS NOT NULL AND template_id = :templateId)
-                    OR (CAST(:activityId AS uuid) IS NOT NULL AND activity_id = :activityId)
+                    OR EXISTS (
+                        SELECT 1
+                        FROM activity_submissions source_submission
+                        JOIN activity_submissions related_submission
+                          ON related_submission.activity_id = source_submission.activity_id
+                        WHERE source_submission.work_id = :sourceId
+                            AND source_submission.status = :approvedSubmissionStatus
+                            AND related_submission.work_id = works.id
+                            AND related_submission.status = :approvedSubmissionStatus)
                 )
             ORDER BY published_at DESC, id DESC
             LIMIT :fetchLimit
@@ -293,6 +325,17 @@ public class WorkRepository {
                 .one();
     }
 
+    // 发布已有作品时补齐模板归因，已有不同归因不会被覆盖。
+    public Mono<Work> updateTemplate(UUID id, UUID templateId, Instant updatedAt) {
+        return databaseClient
+                .sql(UPDATE_TEMPLATE_SQL)
+                .bind("id", id)
+                .bind("templateId", templateId)
+                .bind("updatedAt", CreationRows.offset(updatedAt))
+                .map((row, metadata) -> map(row))
+                .one();
+    }
+
     // 分类调整不改变作品状态与发布时间。
     public Mono<Work> updateTitle(UUID id, String title, Instant updatedAt) {
         return databaseClient
@@ -327,6 +370,7 @@ public class WorkRepository {
         spec = bindNullable(spec, "q", CreationRows.likePattern(q), String.class);
         spec = bindNullable(spec, "templateId", templateId, UUID.class);
         spec = bindNullable(spec, "activityId", activityId, UUID.class);
+        spec = spec.bind("approvedSubmissionStatus", CreationValues.SUBMISSION_STATUS_APPROVED);
         spec = bindNullable(
                 spec, "creator", StringUtils.hasText(creator) ? creator.trim() : null, String.class);
         spec = bindNullable(spec, "categoryKey", categoryKey, String.class);
@@ -348,12 +392,22 @@ public class WorkRepository {
             String workspaceId,
             CreationCursor.Position cursor,
             int fetchLimit) {
+        return ownedPublishedFeed(ownerId, workspaceId, null, cursor, fetchLimit);
+    }
+
+    public Mono<List<Work>> ownedPublishedFeed(
+            String ownerId,
+            String workspaceId,
+            String q,
+            CreationCursor.Position cursor,
+            int fetchLimit) {
         var spec = databaseClient
                 .sql(OWNED_PUBLISHED_SQL)
                 .bind("ownerId", ownerId)
                 .bind("workspaceId", workspaceId)
                 .bind("publishedStatus", CreationValues.CONTENT_STATUS_PUBLISHED)
                 .bind("publicVisibility", CreationValues.VISIBILITY_PUBLIC);
+        spec = bindNullable(spec, "q", CreationRows.likePattern(q), String.class);
         if (cursor == null) {
             spec = spec.bindNull("cursorTime", OffsetDateTime.class).bindNull("cursorId", UUID.class);
         } else {
@@ -393,9 +447,9 @@ public class WorkRepository {
                 .bind("sourceId", source.id())
                 .bind("ownerId", source.ownerId())
                 .bind("publishedStatus", CreationValues.CONTENT_STATUS_PUBLISHED)
-                .bind("publicVisibility", CreationValues.VISIBILITY_PUBLIC);
+                .bind("publicVisibility", CreationValues.VISIBILITY_PUBLIC)
+                .bind("approvedSubmissionStatus", CreationValues.SUBMISSION_STATUS_APPROVED);
         spec = bindNullable(spec, "templateId", source.templateId(), UUID.class);
-        spec = bindNullable(spec, "activityId", source.activityId(), UUID.class);
         return spec.bind("fetchLimit", fetchLimit)
                 .map((row, metadata) -> map(row))
                 .all()

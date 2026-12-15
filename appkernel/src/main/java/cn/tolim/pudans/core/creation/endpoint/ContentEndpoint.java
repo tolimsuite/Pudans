@@ -11,11 +11,13 @@ import cn.tolim.pudans.contract.creation.Work;
 import cn.tolim.pudans.contract.creation.dto.ContentCategoryRequest;
 import cn.tolim.pudans.contract.creation.dto.DraftCreateRequest;
 import cn.tolim.pudans.contract.creation.dto.TemplateDraftRequest;
+import cn.tolim.pudans.contract.creation.dto.TemplateFeed;
 import cn.tolim.pudans.contract.creation.dto.TemplateOwnerUpdateRequest;
 import cn.tolim.pudans.contract.creation.dto.TemplateReviewRequest;
 import cn.tolim.pudans.contract.creation.dto.TemplateUpdateRequest;
 import cn.tolim.pudans.contract.creation.dto.WorkInteractionRequest;
 import cn.tolim.pudans.contract.creation.dto.WorkPublishRequest;
+import cn.tolim.pudans.contract.creation.dto.WorkPage;
 import cn.tolim.pudans.contract.creation.dto.WorkRenameRequest;
 import cn.tolim.pudans.contract.creation.dto.WorkReportRequest;
 import cn.tolim.pudans.core.creation.archive.AssetCatalog;
@@ -23,13 +25,16 @@ import cn.tolim.pudans.core.creation.content.ContentCategories;
 import cn.tolim.pudans.core.creation.content.Templates;
 import cn.tolim.pudans.core.creation.content.Works;
 import cn.tolim.pudans.core.rbac.BuiltinEntities;
+import cn.tolim.pudans.core.rbac.permission.UiPermissions;
 import cn.tolim.pudans.extension.contract.endpoint.CustomEndpoint;
 import cn.tolim.pudans.infra.exception.ApiException;
 import cn.tolim.pudans.infra.utils.ReactiveRequestIdentity;
 import cn.tolim.pudans.security.authorization.AuthorityUtils;
 import io.swagger.v3.oas.annotations.enums.ParameterIn;
 import java.util.Collection;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
@@ -59,6 +64,8 @@ public class ContentEndpoint implements CustomEndpoint {
     private final ReactiveRequestIdentity identity;
 
     private final CreationAudit audits;
+
+    private final UiPermissions uiPermissions;
 
     // 路由声明覆盖作品与模板的浏览、审核和互动全流程。
     @Override
@@ -143,7 +150,25 @@ public class ContentEndpoint implements CustomEndpoint {
                 .GET("/works/-/mine", this::myWorks, builder -> builder.operationId("listMyWorks")
                         .description("List published public works owned by the current identity and workspace.")
                         .tag(TAG)
-                        .response(responseBuilder().responseCode("200").description("Owned work feed")))
+                        .parameter(parameterBuilder()
+                                .in(ParameterIn.QUERY)
+                                .name("q")
+                                .required(false)
+                                .description("Search title or description.")
+                                .implementation(String.class))
+                        .parameter(parameterBuilder()
+                                .in(ParameterIn.QUERY)
+                                .name("cursor")
+                                .required(false)
+                                .description("Opaque cursor from nextCursor.")
+                                .implementation(String.class))
+                        .parameter(parameterBuilder()
+                                .in(ParameterIn.QUERY)
+                                .name("limit")
+                                .required(false)
+                                .description("Maximum number of items (1-100, default 20).")
+                                .implementation(Integer.class))
+                        .response(responseBuilder().implementation(WorkPage.class)))
                 .POST("/works/-/self-publish", this::selfPublishWork, builder -> builder
                         .operationId("selfPublishWork")
                         .description("Publish a succeeded generation result as a public work owned by the current identity.")
@@ -263,7 +288,7 @@ public class ContentEndpoint implements CustomEndpoint {
                                 .in(ParameterIn.QUERY)
                                 .name("mediaType")
                                 .required(false)
-                                .description("Media type filter: ALL (default), VIDEO, IMAGE or AUDIO. "
+                                .description("Media type filter: ALL (default), VIDEO or IMAGE. "
                                         + "Matching is case-insensitive.")
                                 .implementation(String.class))
                         .parameter(parameterBuilder()
@@ -278,7 +303,7 @@ public class ContentEndpoint implements CustomEndpoint {
                                 .required(false)
                                 .description("Maximum number of items (1-100, default 20).")
                                 .implementation(Integer.class))
-                        .response(responseBuilder().responseCode("200").description("Template feed")))
+                        .response(responseBuilder().responseCode("200").implementation(TemplateFeed.class)))
                 .GET("/templates/-/mine", this::ownedTemplates, builder -> builder.operationId("listOwnedTemplates")
                         .description("List templates owned by the current identity with cursor pagination.")
                         .tag(TAG)
@@ -286,7 +311,7 @@ public class ContentEndpoint implements CustomEndpoint {
                                 .in(ParameterIn.QUERY)
                                 .name("mediaType")
                                 .required(false)
-                                .description("Media type filter: ALL (default), VIDEO, IMAGE or AUDIO. "
+                                .description("Media type filter: ALL (default), VIDEO or IMAGE. "
                                         + "Matching is case-insensitive.")
                                 .implementation(String.class))
                         .parameter(parameterBuilder()
@@ -308,7 +333,7 @@ public class ContentEndpoint implements CustomEndpoint {
                                 .required(false)
                                 .description("Maximum number of items (1-100, default 20).")
                                 .implementation(Integer.class))
-                        .response(responseBuilder().responseCode("200").description("Owned template feed")))
+                        .response(responseBuilder().responseCode("200").implementation(TemplateFeed.class)))
                 .GET("/templates/-/all", this::allTemplates, builder -> builder.operationId("listAllTemplates")
                         .description("List all templates with cursor pagination for administration.")
                         .tag(TAG)
@@ -328,7 +353,7 @@ public class ContentEndpoint implements CustomEndpoint {
                                 .in(ParameterIn.QUERY)
                                 .name("mediaType")
                                 .required(false)
-                                .description("Media type filter: ALL (default), VIDEO, IMAGE or AUDIO. "
+                                .description("Media type filter: ALL (default), VIDEO or IMAGE. "
                                         + "Matching is case-insensitive.")
                                 .implementation(String.class))
                         .parameter(parameterBuilder()
@@ -350,75 +375,175 @@ public class ContentEndpoint implements CustomEndpoint {
                                 .required(false)
                                 .description("Maximum number of items (1-100, default 20).")
                                 .implementation(Integer.class))
-                        .response(responseBuilder().responseCode("200").description("Template feed")))
+                        .response(responseBuilder().responseCode("200").implementation(TemplateFeed.class)))
                 .GET("/templates/{name}/view", this::viewTemplate, builder -> builder.operationId("viewTemplate")
                         .description("View a public published template or a template owned by the current identity.")
                         .tag(TAG)
-                        .response(responseBuilder().responseCode("200").description("Template view")))
+                        .parameter(parameterBuilder()
+                                .in(ParameterIn.PATH)
+                                .name("name")
+                                .required(true)
+                                .implementation(String.class))
+                        .response(responseBuilder().responseCode("200").implementation(Template.class)))
                 .POST("/templates/-/draft", this::createTemplateDraft, builder -> builder
                         .operationId("createTemplateDraft")
                         .description("Create a private template draft from an owned succeeded generation result.")
                         .tag(TAG)
-                        .response(responseBuilder().responseCode("201").description("Template draft")))
+                        .requestBody(requestBodyBuilder()
+                                .required(true)
+                                .content(contentBuilder()
+                                        .mediaType(MediaType.APPLICATION_JSON_VALUE)
+                                        .schema(schemaBuilder().implementation(TemplateDraftRequest.class))))
+                        .response(responseBuilder().responseCode("201").implementation(Template.class)))
                 .POST("/templates/-/publish", this::publishTemplateFromResult, builder -> builder
                         .operationId("publishTemplateFromResult")
                         .description("Publish a template from an owned succeeded generation result.")
                         .tag(TAG)
-                        .response(responseBuilder().responseCode("201").description("Published template")))
+                        .requestBody(requestBodyBuilder()
+                                .required(true)
+                                .content(contentBuilder()
+                                        .mediaType(MediaType.APPLICATION_JSON_VALUE)
+                                        .schema(schemaBuilder().implementation(TemplateDraftRequest.class))))
+                        .response(responseBuilder().responseCode("201").implementation(Template.class)))
                 .POST("/templates", this::createTemplate, builder -> builder
                         .operationId("createTemplate")
                         .description("Create a private template draft from real content fields and an owned cover.")
                         .tag(TAG)
-                        .response(responseBuilder().responseCode("201").description("Template draft")))
+                        .requestBody(requestBodyBuilder()
+                                .required(true)
+                                .content(contentBuilder()
+                                        .mediaType(MediaType.APPLICATION_JSON_VALUE)
+                                        .schema(schemaBuilder().implementation(DraftCreateRequest.class))))
+                        .response(responseBuilder().responseCode("201").implementation(Template.class)))
                 .POST("/templates/{name}/edit", this::editOwnedTemplate, builder -> builder
                         .operationId("editOwnedTemplate")
-                        .description("Edit an owned draft or rejected template.")
+                        .description("Edit an owned draft, rejected or private template.")
                         .tag(TAG)
+                        .parameter(parameterBuilder()
+                                .in(ParameterIn.PATH)
+                                .name("name")
+                                .required(true)
+                                .implementation(String.class))
+                        .requestBody(requestBodyBuilder()
+                                .required(true)
+                                .content(contentBuilder()
+                                        .mediaType(MediaType.APPLICATION_JSON_VALUE)
+                                        .schema(schemaBuilder().implementation(TemplateOwnerUpdateRequest.class))))
                         .response(responseBuilder().implementation(Template.class)))
                 .POST("/templates/{name}/self-archive", this::archiveOwnedTemplate, builder -> builder
                         .operationId("archiveOwnedTemplate")
                         .description("Archive a non-published template owned by the current identity.")
                         .tag(TAG)
+                        .parameter(parameterBuilder()
+                                .in(ParameterIn.PATH)
+                                .name("name")
+                                .required(true)
+                                .implementation(String.class))
                         .response(responseBuilder().implementation(Template.class)))
                 .POST("/templates/{name}/submit", this::submitTemplate, builder -> builder
                         .operationId("submitTemplate")
-                        .description("Submit an owned draft template for review.")
+                        .description("Submit an owned draft, rejected or private template for review.")
                         .tag(TAG)
+                        .parameter(parameterBuilder()
+                                .in(ParameterIn.PATH)
+                                .name("name")
+                                .required(true)
+                                .implementation(String.class))
                         .response(responseBuilder().implementation(Template.class)))
                 .POST("/templates/{name}/archive", this::archiveTemplate, builder -> builder
                         .operationId("archiveTemplate")
                         .description("Archive a template that is not published.")
                         .tag(TAG)
+                        .parameter(parameterBuilder()
+                                .in(ParameterIn.PATH)
+                                .name("name")
+                                .required(true)
+                                .implementation(String.class))
                         .response(responseBuilder().implementation(Template.class)))
                 .PUT("/templates/{name}/category", this::moveTemplateCategory, builder -> builder
                         .operationId("moveTemplateCategory")
                         .description("Move a template to an active content category.")
                         .tag(TAG)
+                        .parameter(parameterBuilder()
+                                .in(ParameterIn.PATH)
+                                .name("name")
+                                .required(true)
+                                .implementation(String.class))
+                        .requestBody(requestBodyBuilder()
+                                .required(true)
+                                .content(contentBuilder()
+                                        .mediaType(MediaType.APPLICATION_JSON_VALUE)
+                                        .schema(schemaBuilder().implementation(ContentCategoryRequest.class))))
                         .response(responseBuilder().implementation(Template.class)))
                 .PUT("/templates/{name}", this::updateTemplate, builder -> builder
                         .operationId("updateTemplate")
-                        .description("Update template content that is not approved, published or archived.")
+                        .description("Update template content that is not publicly published or archived.")
                         .tag(TAG)
+                        .parameter(parameterBuilder()
+                                .in(ParameterIn.PATH)
+                                .name("name")
+                                .required(true)
+                                .implementation(String.class))
+                        .requestBody(requestBodyBuilder()
+                                .required(true)
+                                .content(contentBuilder()
+                                        .mediaType(MediaType.APPLICATION_JSON_VALUE)
+                                        .schema(schemaBuilder().implementation(TemplateUpdateRequest.class))))
                         .response(responseBuilder().implementation(Template.class)))
                 .POST("/templates/{name}/approve", this::approveTemplate, builder -> builder
                         .operationId("approveTemplate")
                         .description("Approve a template for publication.")
                         .tag(TAG)
+                        .parameter(parameterBuilder()
+                                .in(ParameterIn.PATH)
+                                .name("name")
+                                .required(true)
+                                .implementation(String.class))
+                        .response(responseBuilder().implementation(Template.class)))
+                .POST("/templates/{name}/approve-publish", this::approveAndPublishTemplate, builder -> builder
+                        .operationId("approveAndPublishTemplate")
+                        .description("Approve and publish a submitted template in one atomic operation.")
+                        .tag(TAG)
+                        .parameter(parameterBuilder()
+                                .in(ParameterIn.PATH)
+                                .name("name")
+                                .required(true)
+                                .implementation(String.class))
                         .response(responseBuilder().implementation(Template.class)))
                 .POST("/templates/{name}/reject", this::rejectTemplate, builder -> builder
                         .operationId("rejectTemplate")
                         .description("Reject a template during content review.")
                         .tag(TAG)
+                        .parameter(parameterBuilder()
+                                .in(ParameterIn.PATH)
+                                .name("name")
+                                .required(true)
+                                .implementation(String.class))
+                        .requestBody(requestBodyBuilder()
+                                .required(false)
+                                .content(contentBuilder()
+                                        .mediaType(MediaType.APPLICATION_JSON_VALUE)
+                                        .schema(schemaBuilder().implementation(TemplateReviewRequest.class))))
                         .response(responseBuilder().implementation(Template.class)))
                 .POST("/templates/{name}/publish", this::publishTemplate, builder -> builder
                         .operationId("publishTemplate")
                         .description("Publish an approved template.")
                         .tag(TAG)
+                        .parameter(parameterBuilder()
+                                .in(ParameterIn.PATH)
+                                .name("name")
+                                .required(true)
+                                .implementation(String.class))
                         .response(responseBuilder().implementation(Template.class)))
                 .POST("/templates/{name}/unpublish", this::unpublishTemplate, builder -> builder
                         .operationId("unpublishTemplate")
-                        .description("Unpublish a published template.")
+                        .description("Unpublish a published template and return it to an editable private draft.")
                         .tag(TAG)
+                        .parameter(parameterBuilder()
+                                .in(ParameterIn.PATH)
+                                .name("name")
+                                .required(true)
+                                .implementation(String.class))
                         .response(responseBuilder().implementation(Template.class)))
                 .build();
     }
@@ -463,6 +588,7 @@ public class ContentEndpoint implements CustomEndpoint {
                 .resolve(request)
                 .flatMap(owner -> works.ownedPublishedFeed(
                         owner,
+                        query(request, "q"),
                         query(request, "cursor"),
                         integerQuery(request, "limit")))
                 .flatMap(page -> ServerResponse.ok().bodyValue(page));
@@ -745,6 +871,45 @@ public class ContentEndpoint implements CustomEndpoint {
                 templates.approve(uuidPath(request, "template-not-found", "模板不存在。")),
                 "APPROVE_TEMPLATE",
                 "Template");
+    }
+
+    // 快捷审核需要同时具备审核通过与上架权限，缺少项直接返回明确提示。
+    private Mono<ServerResponse> approveAndPublishTemplate(ServerRequest request) {
+        var templateId = uuidPath(request, "template-not-found", "模板不存在。");
+        return identity
+                .resolve(request)
+                .flatMap(owner -> uiPermissions
+                        .uiPermissionsOf(owner.ownerId())
+                        .flatMap(granted -> requireTemplateReviewPermissions(granted)
+                                .then(Mono.defer(() -> templates.approveAndPublish(templateId)))))
+                .flatMap(template -> audits
+                        .record(
+                                request,
+                                "APPROVE_PUBLISH_TEMPLATE",
+                                "Template",
+                                template.id().toString(),
+                                Map.of())
+                        .thenReturn(template))
+                .flatMap(template -> ServerResponse.ok().bodyValue(template));
+    }
+
+    private static Mono<Void> requireTemplateReviewPermissions(List<String> granted) {
+        if (granted.contains(UiPermissions.ALL_UI_PERMISSIONS)) {
+            return Mono.empty();
+        }
+        var missing = new ArrayList<String>();
+        if (!granted.contains("creation-content:approve")) {
+            missing.add("审核通过");
+        }
+        if (!granted.contains("creation-content:publish")) {
+            missing.add("上架");
+        }
+        return missing.isEmpty()
+                ? Mono.empty()
+                : Mono.error(new ApiException(
+                        HttpStatus.FORBIDDEN,
+                        "template-review-permission-required",
+                        "模板快捷审核缺少权限：" + String.join("、", missing) + "。"));
     }
 
     // 拒绝模板保留审核意见，状态冲突由服务层抛出。

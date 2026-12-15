@@ -110,7 +110,7 @@ public class ContentCategoryEndpoint implements CustomEndpoint {
         return categories
                 .disable(categoryId)
                 .flatMap(entry -> audits
-                        .record(request, "DELETE_CATEGORY", "ContentCategory", entry.id().toString(), snapshot(entry))
+                        .record(request, "DISABLE_CATEGORY", "ContentCategory", entry.id().toString(), snapshot(entry))
                         .thenReturn(entry))
                 .then(ServerResponse.noContent().build());
     }

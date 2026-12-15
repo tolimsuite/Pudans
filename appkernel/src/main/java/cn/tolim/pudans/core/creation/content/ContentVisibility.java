@@ -1,10 +1,11 @@
 package cn.tolim.pudans.core.creation.content;
 
 import cn.tolim.pudans.contract.creation.CreationValues;
+import cn.tolim.pudans.contract.creation.Template;
 import cn.tolim.pudans.infra.utils.RequestIdentity;
 import java.time.Instant;
 
-final class ContentVisibility {
+public final class ContentVisibility {
 
     private ContentVisibility() {}
 
@@ -26,5 +27,10 @@ final class ContentVisibility {
     static boolean isPublicActive(String status, String visibility) {
         return CreationValues.ASSET_STATUS_ACTIVE.equals(status)
                 && CreationValues.VISIBILITY_PUBLIC.equals(visibility);
+    }
+
+    public static boolean templateVisibleTo(Template template, RequestIdentity identity) {
+        return isPublicPublished(template.status(), template.visibility(), template.publishedAt())
+                || owns(template.ownerId(), template.workspaceId(), identity);
     }
 }

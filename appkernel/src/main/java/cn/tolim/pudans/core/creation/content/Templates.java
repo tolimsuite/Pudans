@@ -60,6 +60,17 @@ public class Templates {
 
     private static final Set<String> DIRECT_CREATE_MEDIA_TYPES = Set.of("image", "video");
 
+    private static final Set<GenerationTask.Operation> IMAGE_TEMPLATE_OPERATIONS =
+            Set.of(GenerationTask.Operation.TEXT, GenerationTask.Operation.EDIT);
+
+    private static final Set<GenerationTask.Operation> VIDEO_TEMPLATE_OPERATIONS = Set.of(
+            GenerationTask.Operation.TEXT,
+            GenerationTask.Operation.REFERENCE,
+            GenerationTask.Operation.FRAME,
+            GenerationTask.Operation.EDIT,
+            GenerationTask.Operation.MOTION,
+            GenerationTask.Operation.CONTINUE);
+
     private static final Set<String> PUBLISH_VISIBILITIES =
             Set.of(CreationValues.VISIBILITY_PRIVATE, CreationValues.VISIBILITY_PUBLIC);
 
@@ -190,6 +201,7 @@ public class Templates {
                                 template.status(),
                                 template.visibility(),
                                 template.publishedAt())
+                                && supportedTemplateMedia(template.mediaType())
                         || ContentVisibility.owns(
                                 template.ownerId(), template.workspaceId(), identity))
                 .flatMap(template -> ContentVisibility.owns(
@@ -258,9 +270,16 @@ public class Templates {
                 .then(Mono.defer(() -> generationTasks.requireOwned(identity, request.generationTaskId())))
                 .flatMap(task -> GeneratedResultGuard.require(
                                 assets, identity, task, request.resultAssetId(), RESULT_MESSAGES)
-                        .then(Mono.defer(() -> requireParameterSchema(task)))
-                        .flatMap(schema -> templates.insert(draft(
-                                identity, task, request, title, categoryKey, schema, status, visibility))));
+                        .then(Mono.defer(() -> requireTemplateParameters(task)))
+                        .flatMap(parameters -> templates.insert(draft(
+                                identity,
+                                task,
+                                request,
+                                title,
+                                categoryKey,
+                                parameters,
+                                status,
+                                visibility))));
     }
 
     // 直接创建模板只接受真实资产封面，不接受客户端推导的生成来源。
@@ -285,6 +304,15 @@ public class Templates {
                     HttpStatus.BAD_REQUEST, "template-title-too-long", "模板标题不能超过 512 个字符。"));
         }
         var mediaType = directMediaType(request.mediaType());
+        var operation = templateOperation(mediaType, request.operation());
+        var toolMode = templateToolMode(mediaType, operation.getCode(), request.toolMode());
+        PreparedParameters parameters;
+        try {
+            parameters = prepareParameters(
+                    mediaType, operation, request.parameterSchema(), request.settings());
+        } catch (ApiException error) {
+            return Mono.error(error);
+        }
         if (!StringUtils.hasText(request.prompt())) {
             return Mono.error(new ApiException(
                     HttpStatus.BAD_REQUEST, "template-prompt-required", "模板提示词不能为空。"));
@@ -306,25 +334,34 @@ public class Templates {
                                 "封面资产类型必须与模板媒体类型一致。"));
                     }
                     return templates.insert(create(
-                            identity, request, title, mediaType, prompt, categoryKey));
+                            identity,
+                            request,
+                            title,
+                            mediaType,
+                            operation,
+                            toolMode,
+                            prompt,
+                            categoryKey,
+                            parameters));
                 });
     }
 
     // 提交人和工作区必须同时匹配，跨归属统一隐藏。
     public Mono<Template> submit(RequestIdentity identity, UUID templateId) {
         return requireOwned(identity, templateId).flatMap(template -> {
-            if (!CreationValues.CONTENT_STATUS_DRAFT.equals(template.status())
-                    && !CreationValues.CONTENT_STATUS_REJECTED.equals(template.status())
-                    && !isPrivatelyPublished(template.status(), template.visibility())) {
+            if (!submittableByOwner(template)) {
                 return Mono.error(reviewConflict(
-                        "template-not-draft", "只有草稿、已驳回或私有已发布模板可以提交审核。"));
+                        "template-not-draft", "只有草稿、已驳回或私有模板可以提交审核。"));
             }
             return templates.updateStatus(
                     template.id(),
+                    template.status(),
                     CreationValues.CONTENT_STATUS_SUBMITTED,
                     CreationValues.VISIBILITY_PRIVATE,
                     null,
-                    now());
+                    now())
+                    .switchIfEmpty(Mono.error(reviewConflict(
+                            "template-status-changed", "模板状态已变更，请刷新后重试。")));
         });
     }
 
@@ -336,10 +373,27 @@ public class Templates {
             }
             return templates.updateStatus(
                     template.id(),
+                    CreationValues.CONTENT_STATUS_SUBMITTED,
                     CreationValues.CONTENT_STATUS_APPROVED,
                     template.visibility(),
                     null,
-                    now());
+                    now())
+                    .switchIfEmpty(Mono.error(reviewConflict(
+                            "template-status-changed", "模板状态已变更，请刷新后重试。")));
+        });
+    }
+
+    // 快捷审核在一个原子更新中完成通过和上架，避免停在已通过未上架状态。
+    public Mono<Template> approveAndPublish(UUID templateId) {
+        return require(templateId).flatMap(template -> {
+            if (!CreationValues.CONTENT_STATUS_SUBMITTED.equals(template.status())) {
+                return Mono.error(reviewConflict("template-not-submitted", "只有已提交模板可以审核。"));
+            }
+            var now = now();
+            return templates
+                    .approveAndPublish(template.id(), now)
+                    .switchIfEmpty(Mono.error(reviewConflict(
+                            "template-status-changed", "模板状态已变更，请刷新后重试。")));
         });
     }
 
@@ -372,14 +426,17 @@ public class Templates {
             var now = now();
             return templates.updateStatus(
                     template.id(),
+                    CreationValues.CONTENT_STATUS_APPROVED,
                     CreationValues.CONTENT_STATUS_PUBLISHED,
                     CreationValues.VISIBILITY_PUBLIC,
                     now,
-                    now);
+                    now)
+                    .switchIfEmpty(Mono.error(reviewConflict(
+                            "template-status-changed", "模板状态已变更，请刷新后重试。")));
         });
     }
 
-    // 下架后保留审核通过状态，等待再次上架。
+    // 下架回到作者草稿，允许继续编辑并重新提交审核。
     public Mono<Template> unpublish(UUID templateId) {
         return require(templateId).flatMap(template -> {
             if (!CreationValues.CONTENT_STATUS_PUBLISHED.equals(template.status())) {
@@ -387,10 +444,13 @@ public class Templates {
             }
             return templates.updateStatus(
                     template.id(),
-                    CreationValues.CONTENT_STATUS_APPROVED,
+                    CreationValues.CONTENT_STATUS_PUBLISHED,
+                    CreationValues.CONTENT_STATUS_DRAFT,
                     CreationValues.VISIBILITY_PRIVATE,
                     null,
-                    now());
+                    now())
+                    .switchIfEmpty(Mono.error(reviewConflict(
+                            "template-status-changed", "模板状态已变更，请刷新后重试。")));
         });
     }
 
@@ -446,13 +506,25 @@ public class Templates {
         return validation
                 .then(Mono.defer(() -> require(templateId)))
                 .flatMap(template -> {
-                    if (CreationValues.CONTENT_STATUS_APPROVED.equals(template.status())
-                            || CreationValues.CONTENT_STATUS_ARCHIVED.equals(template.status())
-                            || (CreationValues.CONTENT_STATUS_PUBLISHED.equals(template.status())
-                                    && !isPrivatelyPublished(
-                                            template.status(), template.visibility()))) {
+                    if (!editableByAdministrator(template)) {
                         return Mono.error(reviewConflict(
-                                "template-not-editable", "已审核、公开上架或归档中的模板不能编辑。"));
+                                "template-not-editable", "公开上架或归档中的模板不能编辑。"));
+                    }
+                    var operation = request.operation() == null
+                            ? operationOf(template)
+                            : templateOperation(template.mediaType(), request.operation());
+                    var toolMode =
+                            templateToolMode(template.mediaType(), operation.getCode(), request.toolMode());
+                    var parameterSchema = request.parameterSchema() == null
+                            ? template.parameterSchema()
+                            : request.parameterSchema();
+                    var settings = request.settings() == null ? template.settings() : request.settings();
+                    PreparedParameters parameters;
+                    try {
+                        parameters = prepareParameters(
+                                template.mediaType(), operation, parameterSchema, settings);
+                    } catch (ApiException error) {
+                        return Mono.error(error);
                     }
                     var owner = new RequestIdentity(template.ownerId(), template.workspaceId());
                     return validateCover(owner, template, request.coverAssetId(), true)
@@ -464,12 +536,12 @@ public class Templates {
                                     title,
                                     ContentText.normalizeNullable(request.description()),
                                     template.mediaType(),
+                                    operation.getCode(),
+                                    toolMode,
                                     categoryKey,
                                     prompt == null ? template.prompt() : prompt,
-                                    request.settings() == null ? template.settings() : request.settings(),
-                                    request.parameterSchema() == null
-                                            ? template.parameterSchema()
-                                            : request.parameterSchema(),
+                                    parameters.settings(),
+                                    parameters.schema(),
                                     coverAssetId.orElse(null),
                                     ContentText.normalizedTags(request.tags()),
                                     template.metadata(),
@@ -485,7 +557,7 @@ public class Templates {
                 });
     }
 
-    // 作者只能编辑草稿、驳回或私有已发布模板，且不能改变媒体类型和参数能力声明。
+    // 作者只能编辑草稿、驳回或私有模板，且不能改变媒体类型和参数能力声明。
     public Mono<Template> editOwned(
             RequestIdentity identity, UUID templateId, TemplateOwnerUpdateRequest request) {
         if (request == null) {
@@ -517,11 +589,22 @@ public class Templates {
         return validation
                 .then(Mono.defer(() -> requireOwned(identity, templateId)))
                 .flatMap(template -> {
-                    if (!CreationValues.CONTENT_STATUS_DRAFT.equals(template.status())
-                            && !CreationValues.CONTENT_STATUS_REJECTED.equals(template.status())
-                            && !isPrivatelyPublished(template.status(), template.visibility())) {
+                    if (!editableByOwner(template)) {
                         return Mono.error(reviewConflict(
-                                "template-not-editable", "只有草稿、已驳回或私有已发布模板可以编辑。"));
+                                "template-not-editable", "只有草稿、已驳回或私有模板可以编辑。"));
+                    }
+                    var operation = request.operation() == null
+                            ? operationOf(template)
+                            : templateOperation(template.mediaType(), request.operation());
+                    var toolMode =
+                            templateToolMode(template.mediaType(), operation.getCode(), request.toolMode());
+                    var settings = request.settings() == null ? template.settings() : request.settings();
+                    PreparedParameters parameters;
+                    try {
+                        parameters = prepareParameters(
+                                template.mediaType(), operation, template.parameterSchema(), settings);
+                    } catch (ApiException error) {
+                        return Mono.error(error);
                     }
                     return validateCover(identity, template, request.coverAssetId(), false)
                             .map(coverAssetId -> {
@@ -535,14 +618,14 @@ public class Templates {
                                                 ? template.description()
                                                 : ContentText.normalizeNullable(request.description()),
                                         template.mediaType(),
+                                        operation.getCode(),
+                                        toolMode,
                                         request.categoryKey() == null
                                                 ? template.categoryKey()
                                                 : categoryKey,
                                         prompt == null ? template.prompt() : prompt,
-                                        request.settings() == null
-                                                ? template.settings()
-                                                : request.settings(),
-                                        template.parameterSchema(),
+                                        parameters.settings(),
+                                        parameters.schema(),
                                         coverAssetId.orElse(null),
                                         request.tags() == null
                                                 ? template.tags()
@@ -581,6 +664,104 @@ public class Templates {
 
     private static ApiException reviewConflict(String code, String message) {
         return new ApiException(HttpStatus.CONFLICT, code, message);
+    }
+
+    private static boolean editableByOwner(Template template) {
+        return CreationValues.CONTENT_STATUS_DRAFT.equals(template.status())
+                || CreationValues.CONTENT_STATUS_REJECTED.equals(template.status())
+                || (CreationValues.VISIBILITY_PRIVATE.equals(template.visibility())
+                        && (CreationValues.CONTENT_STATUS_APPROVED.equals(template.status())
+                                || CreationValues.CONTENT_STATUS_PUBLISHED.equals(template.status())));
+    }
+
+    private static boolean editableByAdministrator(Template template) {
+        return editableByOwner(template)
+                || CreationValues.CONTENT_STATUS_SUBMITTED.equals(template.status());
+    }
+
+    private static boolean submittableByOwner(Template template) {
+        return CreationValues.CONTENT_STATUS_DRAFT.equals(template.status())
+                || CreationValues.CONTENT_STATUS_REJECTED.equals(template.status())
+                || (CreationValues.VISIBILITY_PRIVATE.equals(template.visibility())
+                        && (CreationValues.CONTENT_STATUS_APPROVED.equals(template.status())
+                                || CreationValues.CONTENT_STATUS_PUBLISHED.equals(template.status())));
+    }
+
+    private static GenerationTask.Operation operationOf(Template template) {
+        try {
+            return GenerationTask.Operation.fromCode(template.operation());
+        } catch (IllegalArgumentException ignored) {
+            return GenerationTask.Operation.TEXT;
+        }
+    }
+
+    // 模板只保留媒体类型允许的操作，并将工具模式收敛为前端 composer 的稳定标识。
+    private static GenerationTask.Operation templateOperation(String mediaType, String requested) {
+        if (!StringUtils.hasText(requested)) {
+            return GenerationTask.Operation.TEXT;
+        }
+        GenerationTask.Operation operation;
+        try {
+            operation = GenerationTask.Operation.fromCode(requested.trim().toLowerCase(Locale.ROOT));
+        } catch (IllegalArgumentException error) {
+            throw new ApiException(
+                    HttpStatus.BAD_REQUEST, "template-operation-invalid", "模板生成模式无效。");
+        }
+        if (!supportedTemplateOperation(mediaType, operation)) {
+            throw new ApiException(
+                    HttpStatus.BAD_REQUEST,
+                    "template-operation-unsupported",
+                    "模板生成模式与媒体类型不匹配。");
+        }
+        return operation;
+    }
+
+    private static String templateToolMode(String mediaType, String operation, String requested) {
+        var canonical = "image".equals(mediaType) ? "default" : operation;
+        if (!StringUtils.hasText(requested) || "default".equalsIgnoreCase(requested.trim())) {
+            return canonical;
+        }
+        var normalized = requested.trim().toLowerCase(Locale.ROOT);
+        if (!canonical.equals(normalized)) {
+            throw new ApiException(
+                    HttpStatus.BAD_REQUEST,
+                    "template-tool-mode-invalid",
+                    "模板工具模式必须与生成模式一致。");
+        }
+        return canonical;
+    }
+
+    private static boolean supportedTemplateMedia(String mediaType) {
+        return DIRECT_CREATE_MEDIA_TYPES.contains(mediaType);
+    }
+
+    private static boolean supportedTemplateOperation(
+            String mediaType, GenerationTask.Operation operation) {
+        return "image".equals(mediaType)
+                ? IMAGE_TEMPLATE_OPERATIONS.contains(operation)
+                : "video".equals(mediaType) && VIDEO_TEMPLATE_OPERATIONS.contains(operation);
+    }
+
+    private static PreparedParameters prepareParameters(
+            String mediaType,
+            GenerationTask.Operation operation,
+            Map<String, Object> parameterSchema,
+            Map<String, Object> settings) {
+        var schema = parameterSchema == null ? Map.<String, Object>of() : parameterSchema;
+        var providedSettings = settings == null ? Map.<String, Object>of() : settings;
+        if (schema.isEmpty()) {
+            if (!providedSettings.isEmpty()) {
+                throw new ApiException(
+                        HttpStatus.BAD_REQUEST,
+                        "template-parameter-schema-required",
+                        "模板包含生成参数时必须同时提供参数能力声明。");
+            }
+            return new PreparedParameters(Map.of(), Map.of());
+        }
+        GenerationParameterSchema.validateDefinition(schema);
+        var schemaReader =
+                GenerationParameterSchema.of(schema, GenerationTask.MediaType.fromCode(mediaType));
+        return new PreparedParameters(schema, schemaReader.normalizeAndValidate(operation, providedSettings));
     }
 
     // 直接创建的媒体类型只允许图片与视频。
@@ -630,10 +811,13 @@ public class Templates {
         }
         return templates.updateStatus(
                 template.id(),
+                template.status(),
                 CreationValues.CONTENT_STATUS_ARCHIVED,
                 CreationValues.VISIBILITY_PRIVATE,
                 null,
-                now());
+                now())
+                .switchIfEmpty(Mono.error(reviewConflict(
+                        "template-status-changed", "模板状态已变更，请刷新后重试。")));
     }
 
     // 审核意见去空白，空串按未填写处理。
@@ -694,6 +878,10 @@ public class Templates {
             if (modelId instanceof String value && StringUtils.hasText(value)) {
                 metadata.put("modelId", value);
             }
+            var source = template.metadata().get("source");
+            if (source instanceof String value && StringUtils.hasText(value)) {
+                metadata.put("source", value);
+            }
             metadata.putAll(preview);
             return copyTemplate(template, null, null, Map.copyOf(metadata));
         });
@@ -728,6 +916,8 @@ public class Templates {
                 template.title(),
                 template.description(),
                 template.mediaType(),
+                template.operation(),
+                template.toolMode(),
                 template.categoryKey(),
                 template.prompt(),
                 template.settings(),
@@ -739,7 +929,8 @@ public class Templates {
                 template.visibility(),
                 template.publishedAt(),
                 template.createdAt(),
-                template.updatedAt());
+                template.updatedAt(),
+                template.usageCount());
     }
 
     // 封面预览只从有效资产签名生成，失败时不影响模板列表。
@@ -779,8 +970,20 @@ public class Templates {
                 && CreationValues.VISIBILITY_PRIVATE.equals(visibility);
     }
 
-    // 模型缺少参数能力或不支持该模式时拒绝建模板。
-    private Mono<Map<String, Object>> requireParameterSchema(GenerationTask task) {
+    // 音频模板当前没有前端使用链路，从源头拒绝以免产生不可用模板。
+    private Mono<PreparedParameters> requireTemplateParameters(GenerationTask task) {
+        if (!supportedTemplateMedia(task.mediaType().getCode())) {
+            return Mono.error(new ApiException(
+                    HttpStatus.BAD_REQUEST,
+                    "template-media-type-unsupported",
+                    "模板暂不支持音频生成结果，请改用图片或视频生成结果创建模板。"));
+        }
+        if (!supportedTemplateOperation(task.mediaType().getCode(), task.operation())) {
+            return Mono.error(new ApiException(
+                    HttpStatus.BAD_REQUEST,
+                    "template-operation-unsupported",
+                    "模板暂不支持该生成模式，请使用图片或视频模板支持的生成模式。"));
+        }
         return models.parameterSchema(task.modelId())
                 .filter(schema -> !schema.isEmpty())
                 .switchIfEmpty(Mono.error(reviewConflict(
@@ -793,7 +996,8 @@ public class Templates {
                                 "template-model-mode-unsupported",
                                 "生成记录所用模型不支持该生成模式，无法创建模板。"));
                     }
-                    return Mono.just(schema);
+                    return Mono.just(new PreparedParameters(
+                            schema, schemaReader.normalizeAndValidate(task.operation(), task.settings())));
                 });
     }
 
@@ -804,11 +1008,12 @@ public class Templates {
             TemplateDraftRequest request,
             String title,
             String categoryKey,
-            Map<String, Object> parameterSchema,
+            PreparedParameters parameters,
             String status,
             String visibility) {
         var now = now();
         var metadata = new LinkedHashMap<String, Object>();
+        metadata.put("source", "generation");
         metadata.put("generationTaskId", task.id().toString());
         metadata.put("resultAssetId", request.resultAssetId().toString());
         metadata.put("modelId", task.modelId().toString());
@@ -820,10 +1025,12 @@ public class Templates {
                 title,
                 request.description(),
                 task.mediaType().getCode(),
+                task.operation().getCode(),
+                templateToolMode(task.mediaType().getCode(), task.operation().getCode(), null),
                 categoryKey,
                 task.prompt(),
-                task.settings(),
-                parameterSchema,
+                parameters.settings(),
+                parameters.schema(),
                 request.resultAssetId(),
                 ContentText.normalizedTags(request.tags()),
                 Map.copyOf(metadata),
@@ -855,9 +1062,14 @@ public class Templates {
             DraftCreateRequest request,
             String title,
             String mediaType,
+            GenerationTask.Operation operation,
+            String toolMode,
             String prompt,
-            String categoryKey) {
+            String categoryKey,
+            PreparedParameters parameters) {
         var now = now();
+        var metadata = new LinkedHashMap<String, Object>();
+        metadata.put("source", "direct");
         return new Template(
                 UUID.randomUUID(),
                 identity.ownerId(),
@@ -866,13 +1078,15 @@ public class Templates {
                 title,
                 ContentText.normalizeNullable(request.description()),
                 mediaType,
+                operation.getCode(),
+                toolMode,
                 categoryKey,
                 prompt,
-                request.settings() == null ? Map.of() : request.settings(),
-                request.parameterSchema() == null ? Map.of() : request.parameterSchema(),
+                parameters.settings(),
+                parameters.schema(),
                 request.coverAssetId(),
                 ContentText.normalizedTags(request.tags()),
-                Map.of(),
+                Map.copyOf(metadata),
                 CreationValues.CONTENT_STATUS_DRAFT,
                 CreationValues.VISIBILITY_PRIVATE,
                 null,
@@ -887,4 +1101,6 @@ public class Templates {
     private Instant now() {
         return clock.instant();
     }
+
+    private record PreparedParameters(Map<String, Object> schema, Map<String, Object> settings) {}
 }

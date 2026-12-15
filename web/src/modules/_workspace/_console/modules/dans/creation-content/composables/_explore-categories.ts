@@ -20,8 +20,7 @@ export function useExploreCategoryOptions() {
                 .filter((entry) => Boolean(entry.entryKey) && entry.enabled !== false)
                 .sort((left, right) => {
                     const order =
-                        (left.sortOrder ?? Number.MAX_SAFE_INTEGER) -
-                        (right.sortOrder ?? Number.MAX_SAFE_INTEGER);
+                        (left.sortOrder ?? Number.MAX_SAFE_INTEGER) - (right.sortOrder ?? Number.MAX_SAFE_INTEGER);
 
                     if (order !== 0) {
                         return order;

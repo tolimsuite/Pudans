@@ -20,7 +20,6 @@ import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import reactor.core.publisher.Flux;
@@ -207,16 +206,14 @@ class ContentCategoriesTest {
         var existing = category(categoryId, "explore_category", "image-design", true);
         var disabled = category(categoryId, "explore_category", "image-design", false);
         when(entries.find(categoryId)).thenReturn(Mono.just(existing));
-        var updates = ArgumentCaptor.forClass(CatalogEntryUpdateRequest.class);
-        when(entries.update(eq(categoryId), updates.capture())).thenReturn(Mono.just(disabled));
+        when(entries.disable(existing)).thenReturn(Mono.just(disabled));
 
         StepVerifier.create(service.disable(categoryId))
                 .assertNext(result -> assertThat(result.enabled()).isFalse())
                 .verifyComplete();
 
-        assertThat(updates.getValue().catalogKind()).isEqualTo("explore_category");
-        assertThat(updates.getValue().entryKey()).isEqualTo("image-design");
-        assertThat(updates.getValue().enabled()).isFalse();
+        verify(entries).disable(existing);
+        verify(entries, never()).update(any(), any());
         verify(entries, never()).delete(any());
     }
 

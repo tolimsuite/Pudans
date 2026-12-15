@@ -19,6 +19,7 @@ rules:
     resources:
       - "works/approve"
       - "templates/approve"
+      - "templates/approve-publish"
       - "activities/approve"
     verbs:
       - "create"
@@ -69,6 +70,7 @@ rules:
     resources:
       - "works/publish"
       - "templates/publish"
+      - "templates/approve-publish"
       - "activities/publish"
     verbs:
       - "create"
@@ -163,6 +165,12 @@ metadata:
     rbac.authorization.pudans.tolim.cn/ui-order: "70"
     rbac.authorization.pudans.tolim.cn/ui-permissions: '["creation-content:manage-activities"]'
 rules:
+  - apiGroups:
+      - "api.pudans.tolim.cn"
+    resources:
+      - "assets/all"
+    verbs:
+      - "get"
   - apiGroups:
       - "api.pudans.tolim.cn"
     resources:
