@@ -17,6 +17,10 @@ import { useEventCallback } from "@/hooks/utils/use-event-callback";
 import { useIntersectionObserver } from "@/hooks/utils/use-intersection-observer";
 import { consoleErrorMessage } from "@/modules/_workspace/_console/composables/_errors";
 import type { Activity, Template } from "@/modules/_workspace/_console/modules/dans/composables/_dans";
+import {
+    TEMPLATE_RESULT_DISCLAIMER,
+    composerTemplatePreset,
+} from "@/modules/_workspace/_index/components/floating-chat-composer/composer-template";
 import { listMyPublishedWorks } from "@/modules/_workspace/_index/composables/_work";
 import { listWorkspaceAssets } from "@/modules/_workspace/_index/composables/_workspace-assets";
 import { ExploreKindIcon } from "@/modules/_workspace/_index/modules/explore/components/explore-kind-icon";
@@ -28,11 +32,14 @@ import {
     type ComposerMediaMode,
     type ComposerModelOption,
     type ComposerTemplatePreset,
-    composerBackgroundOptions,
-    composerDurationBounds,
-    composerRatioOptions,
-    composerResolutionOptions,
+    type ComposerTemplateUsageStatus,
+    canUseTemplate,
+    composerTemplateMediaMode,
+    composerTemplateModelId,
+    composerTemplatePrompt,
+    composerTemplateUsageStatus,
     findComposerModelOption,
+    resolveTemplateUsage,
 } from "../../../components/floating-chat-composer/composer-types";
 import {
     CREATE_MY_PUBLISHED_WORKS_QUERY_KEY,
@@ -53,6 +60,11 @@ import {
     listPublicTemplates,
     submitOwnedTemplate,
 } from "../composables/_public-content";
+import {
+    activityPhase,
+    activityPhaseLabel,
+    activityPhaseTheme,
+} from "../modules/activity-detail/composables/_activity-detail";
 import styles from "../styles/create-view.module.css";
 import { AssetCoverImage } from "./asset-cover-image";
 import { CreateShowcaseFeed } from "./create-showcase-feed";
@@ -302,7 +314,8 @@ function templateStatusTheme(status?: string, visibility?: string): TemplateStat
 }
 
 function templateReviewNote(template: Template): string | undefined {
-    const reviewNote = template.metadata?.reviewNote;
+    const metadata = template.metadata as Record<string, unknown> | undefined;
+    const reviewNote = metadata?.reviewNote;
 
     return typeof reviewNote === "string" && reviewNote.trim() ? reviewNote.trim() : undefined;
 }
@@ -321,16 +334,8 @@ function templateNumber(value: unknown): number | undefined {
     return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
 
-function templatePrompt(template: Template): string {
-    return templateString(template.prompt) ?? "";
-}
-
-function templateModelId(template: Template): string | undefined {
-    return templateString(template.settings?.modelId) ?? templateString(template.metadata?.modelId);
-}
-
 function templateModelLabel(template: Template, modelsByMediaMode: TemplateModels): string {
-    const modelId = templateModelId(template);
+    const modelId = composerTemplateModelId(template);
 
     if (!modelId) {
         return "未标注";
@@ -342,7 +347,7 @@ function templateModelLabel(template: Template, modelsByMediaMode: TemplateModel
 }
 
 function templateParameters(template: Template): TemplateParameter[] {
-    const settings = template.settings ?? {};
+    const settings = (template.settings ?? {}) as Record<string, unknown>;
     const parameters: TemplateParameter[] = [];
     const duration = templateNumber(settings.duration);
 
@@ -368,86 +373,51 @@ function templateParameters(template: Template): TemplateParameter[] {
         parameters.push({ key: "quantity", label: "数量", value: `${quantity} 张` });
     }
 
-    return parameters.slice(0, 4);
-}
-
-function templateMediaMode(template: Template): "image" | "video" | null {
-    return template.mediaType === "image" || template.mediaType === "video" ? template.mediaType : null;
-}
-
-// 只带入目标模型声明过的比例、分辨率与时长，避免模板参数越界覆盖默认值。
-function templateComposerSettings(
-    template: Template,
-    mediaMode: "image" | "video",
-    modelsByMediaMode: TemplateModels,
-): ComposerTemplatePreset["settings"] {
-    const settings = template.settings ?? {};
-    const modelId = templateModelId(template);
-    const model = findComposerModelOption(modelsByMediaMode[mediaMode] ?? [], modelId) ?? modelId;
-    const result: NonNullable<ComposerTemplatePreset["settings"]> = {};
-    const ratio = templateString(settings.ratio);
-
-    if (ratio && composerRatioOptions(model, mediaMode).includes(ratio)) {
-        result.ratio = ratio;
-    }
-
-    const resolution = templateString(settings.resolution);
-
-    if (resolution && composerResolutionOptions(model, mediaMode).includes(resolution)) {
-        result.resolution = resolution;
-    }
-
-    if (mediaMode === "video") {
-        const duration = templateNumber(settings.duration);
-        const bounds = composerDurationBounds(model, mediaMode);
-
-        if (duration && duration >= bounds.min && duration <= bounds.max) {
-            result.duration = duration;
-        }
-    }
-
     const background = templateString(settings.background);
 
-    if (background && composerBackgroundOptions(model, mediaMode).some((option) => option.value === background)) {
-        result.background = background;
+    if (background) {
+        parameters.push({ key: "background", label: "背景", value: background });
     }
 
-    return result;
-}
-
-function canUseTemplate(template: Template, modelsByMediaMode: TemplateModels): boolean {
-    const mediaMode = templateMediaMode(template);
-
-    return Boolean(mediaMode && templatePrompt(template) && (modelsByMediaMode[mediaMode]?.length ?? 0) > 0);
-}
-
-function templatePresetOf(template: Template, modelsByMediaMode: TemplateModels): ComposerTemplatePreset | null {
-    const mediaMode = templateMediaMode(template);
-    const prompt = templatePrompt(template);
-
-    if (!mediaMode || !prompt) {
-        return null;
+    if (settings.audio === false) {
+        parameters.push({ key: "audio", label: "音频", value: "关闭" });
     }
 
-    return {
-        key: crypto.randomUUID(),
-        mediaMode,
-        modelId: templateModelId(template),
-        prompt,
-        settings: templateComposerSettings(template, mediaMode, modelsByMediaMode),
-    };
+    const frameRole = templateString(settings.frameRole);
+
+    if (frameRole) {
+        parameters.push({ key: "frameRole", label: "帧角色", value: frameRole === "last" ? "尾帧" : "首帧" });
+    }
+
+    return parameters;
 }
 
 const TEMPLATE_VIDEO_PREVIEW_SEEK_SECONDS = 0.1;
 
+const TEMPLATE_USAGE_UNAVAILABLE_REASONS: Record<Exclude<ComposerTemplateUsageStatus, "ready">, string> = {
+    "missing-prompt": "该模板缺少提示词，无法使用。",
+    "unavailable-model": "当前生成类型没有可用模型。",
+    "unsupported-media": "该模板类型不支持一键使用。",
+};
+
+function templateUsageUnavailableReason(status: Exclude<ComposerTemplateUsageStatus, "ready">): string {
+    return TEMPLATE_USAGE_UNAVAILABLE_REASONS[status];
+}
+
 function TemplateCover({
-    action,
+    actionDisabled = false,
+    actionDisabledReason,
+    actionDescriptionId,
     large = false,
+    onUseAction,
     template,
     title,
 }: {
-    action?: boolean;
+    actionDisabled?: boolean;
+    actionDisabledReason?: string;
+    actionDescriptionId?: string;
     large?: boolean;
+    onUseAction?: () => void;
     template: Template;
     title: string;
 }) {
@@ -504,11 +474,27 @@ function TemplateCover({
                 <ExploreKindIcon kind={template.mediaType} size={12} />
                 {mediaTypeLabel(template.mediaType)}
             </span>
-            {action ? (
-                <span aria-hidden className={styles.templateHoverAction}>
+            {onUseAction ? (
+                <button
+                    aria-describedby={actionDescriptionId}
+                    aria-label={
+                        actionDisabled && actionDisabledReason ? `使用此模板：${actionDisabledReason}` : "使用此模板"
+                    }
+                    className={styles.templateHoverAction}
+                    disabled={actionDisabled}
+                    onClick={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        if (!actionDisabled) {
+                            onUseAction();
+                        }
+                    }}
+                    title={actionDisabled ? actionDisabledReason : "使用此模板"}
+                    type="button"
+                >
                     <ArrowRightIcon size={15} />
                     使用此模板
-                </span>
+                </button>
             ) : null}
         </span>
     );
@@ -552,29 +538,38 @@ function TemplatePreviewDialog({
 }
 
 function TemplateFeed({
-    category,
     isAdmin,
+    mediaType,
     modelsByMediaMode,
     onUseTemplate,
+    q,
 }: {
-    category: string | null;
     isAdmin: boolean;
+    mediaType: CreateMediaFilter;
     modelsByMediaMode: TemplateModels;
     onUseTemplate: (preset: ComposerTemplatePreset) => void;
+    q: string;
 }) {
-    // 分类进入查询键，切换分类立即命中独立缓存。
+    // 筛选条件进入查询键，切换条件立即命中独立缓存。
+    const requestedMediaType = mediaType === "ALL" ? undefined : mediaType;
     const query = useInfiniteQuery({
-        queryFn: ({ pageParam }) => listPublicTemplates({ category, cursor: pageParam, limit: CREATE_PAGE_SIZE }),
+        queryFn: ({ pageParam }) =>
+            listPublicTemplates({
+                cursor: pageParam,
+                limit: CREATE_PAGE_SIZE,
+                mediaType: requestedMediaType,
+                q,
+            }),
         initialPageParam: null as string | null,
         getNextPageParam: (lastPage) => lastPage.nextCursor ?? null,
-        queryKey: [...CREATE_TEMPLATES_QUERY_ROOT, category],
+        queryKey: [...CREATE_TEMPLATES_QUERY_ROOT, requestedMediaType, q],
     });
     const templates = useMemo(() => {
         const unique = new Map<string, Template>();
 
         query.data?.pages.forEach((page) => {
             page.items.forEach((template) => {
-                if (!unique.has(template.id)) {
+                if (composerTemplateMediaMode(template) && !unique.has(template.id)) {
                     unique.set(template.id, template);
                 }
             });
@@ -606,7 +601,7 @@ function TemplateFeed({
             return;
         }
 
-        const preset = templatePresetOf(selectedTemplate, modelsByMediaMode);
+        const preset = composerTemplatePreset(selectedTemplate);
 
         if (!preset) {
             return;
@@ -616,6 +611,16 @@ function TemplateFeed({
         setSelectedTemplate(null);
         onUseTemplate(preset);
     }
+
+    const applyTemplateDirectly = useEventCallback((template: Template) => {
+        const usage = resolveTemplateUsage(template, modelsByMediaMode);
+
+        if (usage.status !== "ready") {
+            return;
+        }
+
+        onUseTemplate(usage.preset);
+    });
 
     return (
         <>
@@ -629,11 +634,7 @@ function TemplateFeed({
             ) : templates.length === 0 ? (
                 query.isError ? null : (
                     <FeedState
-                        copy={
-                            category === null
-                                ? "切到「发现」打开生成结果详情，在底部操作栏点击「发布为模板」。"
-                                : "切换其他分类查看可用模板。"
-                        }
+                        copy="切到「发现」打开生成结果详情，在底部操作栏点击「发布为模板」。"
                         icon={<FileIcon size={22} />}
                         title="暂无可用模板"
                     />
@@ -647,6 +648,7 @@ function TemplateFeed({
                                 key={template.id}
                                 modelsByMediaMode={modelsByMediaMode}
                                 onOpen={openTemplate}
+                                onUseTemplate={applyTemplateDirectly}
                                 template={template}
                             />
                         ))}
@@ -691,8 +693,14 @@ function TemplateFeed({
     );
 }
 
-function TemplateMineFeed({ modelsByMediaMode }: { modelsByMediaMode: TemplateModels }) {
-    // 我的模板保留全部审核状态，失败信息直接复用后端返回内容。
+function TemplateMineFeed({
+    modelsByMediaMode,
+    onUseTemplate,
+}: {
+    modelsByMediaMode: TemplateModels;
+    onUseTemplate: (preset: ComposerTemplatePreset) => void;
+}) {
+    // 我的模板保留审核状态，但默认不展示归档模板；失败信息直接复用后端返回内容。
     const queryClient = useQueryClient();
     const prompt = useMessagePrompt();
     const query = useInfiniteQuery({
@@ -706,7 +714,7 @@ function TemplateMineFeed({ modelsByMediaMode }: { modelsByMediaMode: TemplateMo
 
         query.data?.pages.forEach((page) => {
             page.items.forEach((template) => {
-                if (!unique.has(template.id)) {
+                if (composerTemplateMediaMode(template) && !unique.has(template.id)) {
                     unique.set(template.id, template);
                 }
             });
@@ -760,6 +768,20 @@ function TemplateMineFeed({ modelsByMediaMode }: { modelsByMediaMode: TemplateMo
         });
     }
 
+    function applySelectedTemplate() {
+        if (!selectedTemplate) {
+            return;
+        }
+        const preset = composerTemplatePreset(selectedTemplate);
+
+        if (!preset) {
+            return;
+        }
+        restoreFocusRef.current = false;
+        setSelectedTemplate(null);
+        onUseTemplate(preset);
+    }
+
     return (
         <>
             {query.isError ? <FeedNotice error={query.error} /> : null}
@@ -783,10 +805,14 @@ function TemplateMineFeed({ modelsByMediaMode }: { modelsByMediaMode: TemplateMo
                         {templates.map((template) => {
                             const privatePublished =
                                 template.status === "published" && template.visibility === "private";
+                            const privateApproved = template.status === "approved" && template.visibility === "private";
                             const reviewNote =
                                 template.status === "rejected" ? templateReviewNote(template) : undefined;
                             const editable =
-                                template.status === "draft" || template.status === "rejected" || privatePublished;
+                                template.status === "draft" ||
+                                template.status === "rejected" ||
+                                privatePublished ||
+                                privateApproved;
                             const submittable = editable;
                             const archivable =
                                 template.status !== "archived" &&
@@ -863,7 +889,6 @@ function TemplateMineFeed({ modelsByMediaMode }: { modelsByMediaMode: TemplateMo
                                     key={template.id}
                                     modelsByMediaMode={modelsByMediaMode}
                                     onOpen={openTemplate}
-                                    showAction={false}
                                     template={template}
                                 />
                             );
@@ -887,6 +912,11 @@ function TemplateMineFeed({ modelsByMediaMode }: { modelsByMediaMode: TemplateMo
                 canUse={selectedTemplate ? canUseTemplate(selectedTemplate, modelsByMediaMode) : false}
                 footer={
                     <div className={styles.templateDialogFooter}>
+                        {selectedTemplate && canUseTemplate(selectedTemplate, modelsByMediaMode) ? (
+                            <Button onClick={applySelectedTemplate} size="large" theme="primary">
+                                立即使用
+                            </Button>
+                        ) : null}
                         <Button onClick={closeTemplate} size="large" variant="outline">
                             关闭
                         </Button>
@@ -895,7 +925,7 @@ function TemplateMineFeed({ modelsByMediaMode }: { modelsByMediaMode: TemplateMo
                 modelsByMediaMode={modelsByMediaMode}
                 onClose={closeTemplate}
                 open={selectedTemplate !== null}
-                showUseNotice={false}
+                showUseNotice
                 template={selectedTemplate}
             />
             {editingTemplate ? (
@@ -918,7 +948,7 @@ function TemplateTile({
     isAdmin,
     modelsByMediaMode,
     onOpen,
-    showAction = true,
+    onUseTemplate,
     template,
 }: {
     badge?: ReactNode;
@@ -926,13 +956,18 @@ function TemplateTile({
     isAdmin: boolean;
     modelsByMediaMode: TemplateModels;
     onOpen: (template: Template, trigger: HTMLButtonElement) => void;
-    showAction?: boolean;
+    onUseTemplate?: (template: Template) => void;
     template: Template;
 }) {
     const router = useRouter();
     const title = template.title ?? template.name ?? "未命名模板";
     const description = template.description ?? "暂无描述";
     const parameters = templateParameters(template);
+    const usageStatus = onUseTemplate ? composerTemplateUsageStatus(template, modelsByMediaMode) : null;
+    const unavailableReason =
+        usageStatus !== null && usageStatus !== "ready" ? templateUsageUnavailableReason(usageStatus) : undefined;
+    const unavailableReasonId = unavailableReason ? `template-use-reason-${template.id}` : undefined;
+    const modelLabel = templateModelLabel(template, modelsByMediaMode);
 
     return (
         <article className={styles.templateCard} data-testid="creation-template">
@@ -942,7 +977,14 @@ function TemplateTile({
                 onClick={(event) => onOpen(template, event.currentTarget)}
                 type="button"
             />
-            <TemplateCover action={showAction} template={template} title={title} />
+            <TemplateCover
+                actionDisabled={usageStatus !== null && usageStatus !== "ready"}
+                actionDisabledReason={unavailableReason}
+                actionDescriptionId={unavailableReasonId}
+                onUseAction={onUseTemplate ? () => onUseTemplate(template) : undefined}
+                template={template}
+                title={title}
+            />
             {isAdmin ? (
                 <Button
                     aria-label={`在 DANS 管控中编辑模板 ${title}`}
@@ -975,8 +1017,13 @@ function TemplateTile({
                 ) : null}
                 <div className={styles.templateModel}>
                     <span>使用模型</span>
-                    <b>{templateModelLabel(template, modelsByMediaMode)}</b>
+                    <b title={modelLabel}>{modelLabel}</b>
                 </div>
+                {unavailableReason ? (
+                    <p className={styles.templateUnavailableReason} id={unavailableReasonId}>
+                        {unavailableReason}
+                    </p>
+                ) : null}
                 {footer}
             </div>
         </article>
@@ -996,10 +1043,12 @@ function TemplatePreview({
 }) {
     // 预览展示封面、关键参数和原始 Prompt，确认后由输入框接管编辑。
     const title = template.title ?? template.name ?? "未命名模板";
-    const prompt = templatePrompt(template);
+    const prompt = composerTemplatePrompt(template);
     const parameters = templateParameters(template);
-    const mediaMode = templateMediaMode(template);
-    const hasAvailableModel = Boolean(mediaMode && (modelsByMediaMode[mediaMode]?.length ?? 0) > 0);
+    const usageStatus = composerTemplateUsageStatus(template, modelsByMediaMode);
+    const unavailableReason =
+        !canUse && usageStatus !== "ready" ? templateUsageUnavailableReason(usageStatus) : undefined;
+    const source = templateString((template.metadata as Record<string, unknown> | undefined)?.source);
 
     return (
         <div className={styles.templatePreview}>
@@ -1013,10 +1062,23 @@ function TemplatePreview({
                     {mediaTypeLabel(template.mediaType)}
                 </Tag>
             </div>
+            <p className={styles.templateResultDisclaimer}>{TEMPLATE_RESULT_DISCLAIMER}</p>
             <dl className={styles.templatePreviewFacts}>
                 <div>
                     <dt>使用模型</dt>
                     <dd>{templateModelLabel(template, modelsByMediaMode)}</dd>
+                </div>
+                <div>
+                    <dt>适用模式</dt>
+                    <dd>{templateOperationLabel(template.operation)}</dd>
+                </div>
+                <div>
+                    <dt>来源</dt>
+                    <dd>{source ? (TEMPLATE_SOURCE_LABELS[source] ?? source) : "未标注"}</dd>
+                </div>
+                <div>
+                    <dt>使用次数</dt>
+                    <dd>{template.usageCount ?? 0}</dd>
                 </div>
                 <div>
                     <dt>支持参数</dt>
@@ -1039,14 +1101,8 @@ function TemplatePreview({
                 <span>预设 Prompt</span>
                 {prompt ? <pre>{prompt}</pre> : <p>该模板暂未提供预设 Prompt。</p>}
             </div>
-            {showUseNotice && !canUse ? (
-                <div className={styles.templatePreviewNotice}>
-                    {prompt
-                        ? hasAvailableModel
-                            ? "该模板类型暂不支持一键使用。"
-                            : "当前生成类型没有可用模型，无法一键使用。"
-                        : "该模板暂未提供预设 Prompt，无法一键带入。"}
-                </div>
+            {showUseNotice && unavailableReason ? (
+                <div className={styles.templatePreviewNotice}>{unavailableReason}</div>
             ) : null}
         </div>
     );
@@ -1059,17 +1115,42 @@ const MEDIA_TYPE_LABELS: Record<string, string> = {
     video: "视频",
 };
 
+const TEMPLATE_OPERATION_LABELS: Record<string, string> = {
+    continue: "视频延长",
+    edit: "编辑",
+    frame: "首尾帧",
+    motion: "运镜",
+    reference: "参考",
+    speech: "语音",
+    text: "文生",
+};
+
+const TEMPLATE_SOURCE_LABELS: Record<string, string> = {
+    direct: "后台直接创建",
+    generation: "生成记录发布",
+};
+
 function mediaTypeLabel(mediaType?: string): string {
     return mediaType ? (MEDIA_TYPE_LABELS[mediaType] ?? mediaType) : "未填写";
 }
 
-function ActivityFeed({ isAdmin }: { isAdmin: boolean }) {
+function templateOperationLabel(operation?: string): string {
+    return operation ? (TEMPLATE_OPERATION_LABELS[operation] ?? operation) : "未标注";
+}
+
+function ActivityFeed({ category, isAdmin, q }: { category: string | null; isAdmin: boolean; q: string }) {
     // 活动列表按游标分批加载，首屏只读取一页。
     const query = useInfiniteQuery({
-        queryFn: ({ pageParam }) => listPublicActivities({ cursor: pageParam, limit: CREATE_PAGE_SIZE }),
+        queryFn: ({ pageParam }) =>
+            listPublicActivities({
+                category,
+                cursor: pageParam,
+                limit: CREATE_PAGE_SIZE,
+                q,
+            }),
         initialPageParam: null as string | null,
         getNextPageParam: (lastPage) => lastPage.nextCursor ?? null,
-        queryKey: ["index", "creation", "activities"],
+        queryKey: ["index", "creation", "activities", category, q],
     });
     const activities = useMemo(() => flattenPages(query.data?.pages ?? []), [query.data]);
     const [selectedActivity, setSelectedActivity] = useState<Activity | null>(null);
@@ -1138,15 +1219,12 @@ function ActivityTile({
 }) {
     const router = useRouter();
     const title = activity.title ?? "未命名活动";
-    const ended = activityEnded(activity);
+    const phase = activityPhase(activity);
+    const ended = phase === "ended";
     const category = activity.categoryKey?.trim() || "主题征集";
 
     return (
-        <article
-            className={styles.activityCard}
-            data-activity-state={ended ? "ended" : "ongoing"}
-            data-testid="creation-activity"
-        >
+        <article className={styles.activityCard} data-activity-state={phase} data-testid="creation-activity">
             <button
                 aria-label={`查看活动 ${title}`}
                 className={styles.activityCardButton}
@@ -1168,8 +1246,8 @@ function ActivityTile({
                     <span aria-hidden className={styles.activityPosterShade} />
                     <span className={styles.activityPosterTopline}>
                         {activity.official ? <span className={styles.activityOfficialBadge}>官方活动</span> : null}
-                        <Tag size="small" theme={ended ? "default" : "success"} variant="light">
-                            {ended ? "已结束" : "进行中"}
+                        <Tag size="small" theme={activityPhaseTheme(phase)} variant="light">
+                            {activityPhaseLabel(phase)}
                         </Tag>
                     </span>
                     <span className={styles.activityPosterTitle}>{title}</span>
@@ -1182,6 +1260,7 @@ function ActivityTile({
                         </span>
                     </span>
                     <span className={styles.activityDescription}>{activity.description ?? "暂无描述"}</span>
+                    <span className={styles.activityDescription}>奖品：{activity.prizes?.trim() || "暂未设置"}</span>
                 </span>
             </button>
             {isAdmin ? (
@@ -1204,15 +1283,10 @@ function ActivityTile({
     );
 }
 
-function activityEnded(activity: Activity): boolean {
-    const endsAt = activity.endsAt ? Date.parse(activity.endsAt) : Number.NaN;
-
-    return Number.isFinite(endsAt) && endsAt < Date.now();
-}
-
 function ActivityDialog({ activity, onClose }: { activity: Activity | null; onClose: () => void }) {
     // 详情沿用弹窗展示完整规则与奖品，结束后只关闭不允许参与。
-    const ended = activity ? activityEnded(activity) : false;
+    const phase = activity ? activityPhase(activity) : undefined;
+    const ended = phase === "ended";
     const title = activity?.title ?? "活动详情";
 
     return (
@@ -1257,8 +1331,8 @@ function ActivityDialog({ activity, onClose }: { activity: Activity | null; onCl
                                 {activity.official ? (
                                     <span className={styles.activityOfficialBadge}>官方活动</span>
                                 ) : null}
-                                <Tag size="small" theme={ended ? "default" : "success"} variant="light">
-                                    {ended ? "已结束" : "进行中"}
+                                <Tag size="small" theme={phase ? activityPhaseTheme(phase) : "default"} variant="light">
+                                    {phase ? activityPhaseLabel(phase) : "未开始"}
                                 </Tag>
                             </span>
                             <h3>{title}</h3>
@@ -1283,7 +1357,7 @@ function ActivityDialog({ activity, onClose }: { activity: Activity | null; onCl
                     </section>
                     <section className={styles.activityDialogSection}>
                         <h4>奖品设置</h4>
-                        <p>{activity.prizes ?? "活动奖品将在评审结束后统一发放。"}</p>
+                        <p>{activity.prizes?.trim() || "活动暂未设置奖品。"}</p>
                     </section>
                 </div>
             ) : null}
@@ -1304,41 +1378,48 @@ function formatDate(value?: string): string {
 }
 
 type CreateFeedProps = {
-    category: string | null;
+    activityCategory: string | null;
+    activityQuery: string;
     isAdmin: boolean;
     mediaType: CreateMediaFilter;
     modelsByMediaMode: TemplateModels;
     onUseTemplate: (preset: ComposerTemplatePreset) => void;
     section: CreateSection;
+    templateMediaType: CreateMediaFilter;
+    templateQuery: string;
     templateScope: TemplateScope;
 };
 
 export function CreateFeed({
-    category,
+    activityCategory,
+    activityQuery,
     isAdmin,
     mediaType,
     modelsByMediaMode,
     onUseTemplate,
     section,
+    templateMediaType,
+    templateQuery,
     templateScope,
 }: CreateFeedProps) {
     // 分区决定数据源，模板与活动各自使用独立查询。
     if (section === CREATE_SECTIONS.templates) {
         if (templateScope === "mine") {
-            return <TemplateMineFeed modelsByMediaMode={modelsByMediaMode} />;
+            return <TemplateMineFeed modelsByMediaMode={modelsByMediaMode} onUseTemplate={onUseTemplate} />;
         }
 
         return (
             <TemplateFeed
-                category={category}
                 isAdmin={isAdmin}
+                mediaType={templateMediaType}
                 modelsByMediaMode={modelsByMediaMode}
                 onUseTemplate={onUseTemplate}
+                q={templateQuery}
             />
         );
     }
     if (section === CREATE_SECTIONS.activities) {
-        return <ActivityFeed isAdmin={isAdmin} />;
+        return <ActivityFeed category={activityCategory} isAdmin={isAdmin} q={activityQuery} />;
     }
     return <DiscoverFeed mediaType={mediaType} modelsByMediaMode={modelsByMediaMode} />;
 }

@@ -1,4 +1,9 @@
-import { axiosInstance } from "@pudans-dev/api-client";
+import {
+    type TemplateDraftRequest,
+    type TemplateOwnerUpdateRequest,
+    apiClient,
+    axiosInstance,
+} from "@pudans-dev/api-client";
 
 import { csrfHeaders } from "@/modules/_auth/composables/_auth-login";
 import type { Activity, Template } from "@/modules/_workspace/_console/modules/dans/composables/_dans";
@@ -14,8 +19,10 @@ export type ActivityPage = {
 };
 
 export type ActivityPageOptions = {
+    category?: string | null;
     cursor?: string | null;
     limit?: number;
+    q?: string;
 };
 
 export type TemplatePage = {
@@ -27,9 +34,11 @@ export type TemplatePage = {
 };
 
 export type TemplatePageOptions = {
-    category?: string | null;
     cursor?: string | null;
     limit?: number;
+    mediaType?: string;
+    q?: string;
+    status?: string;
 };
 
 type ExploreCatalogItem = {
@@ -62,10 +71,12 @@ export type EditOwnedTemplateInput = {
     categoryKey?: string;
     coverAssetId?: string;
     description?: string;
+    operation?: string;
     prompt?: string;
     settings?: Record<string, unknown>;
     tags?: string[];
     title?: string;
+    toolMode?: string;
 };
 
 export async function listPublicCategories(): Promise<CreateCategoryOption[]> {
@@ -77,77 +88,85 @@ export async function listPublicCategories(): Promise<CreateCategoryOption[]> {
 }
 
 export async function listPublicTemplates(options: TemplatePageOptions = {}): Promise<TemplatePage> {
-    const response = await axiosInstance.get<TemplatePage>(`${API_ROOT}/templates/-/feed`, {
-        params: {
-            category: options.category ?? undefined,
-            cursor: options.cursor ?? undefined,
-            limit: options.limit ?? 100,
-        },
+    const response = await apiClient.creationContent.getTemplateFeed({
+        cursor: options.cursor ?? undefined,
+        limit: options.limit ?? 100,
+        mediaType: options.mediaType,
+        q: options.q?.trim() || undefined,
     });
 
-    return { ...response.data, items: response.data.items ?? [] };
+    return {
+        emptyState: response.data.emptyState,
+        generatedAt: response.data.generatedAt,
+        items: (response.data.items ?? []) as Template[],
+        limit: response.data.limit,
+        nextCursor: response.data.nextCursor ?? null,
+    };
 }
 
 export async function listMyTemplates(options: TemplatePageOptions = {}): Promise<TemplatePage> {
-    const response = await axiosInstance.get<TemplatePage>(`${API_ROOT}/templates/-/mine`, {
-        params: {
-            cursor: options.cursor ?? undefined,
-            limit: options.limit ?? 100,
-        },
+    const response = await apiClient.creationContent.listOwnedTemplates({
+        cursor: options.cursor ?? undefined,
+        limit: options.limit ?? 100,
+        mediaType: options.mediaType,
+        status: options.status,
     });
 
-    return { ...response.data, items: response.data.items ?? [] };
+    return {
+        emptyState: response.data.emptyState,
+        generatedAt: response.data.generatedAt,
+        items: (response.data.items ?? []) as Template[],
+        limit: response.data.limit,
+        nextCursor: response.data.nextCursor ?? null,
+    };
 }
 
 export async function publishTemplate(input: PublishTemplateInput): Promise<Template> {
-    return (
-        await axiosInstance.post<Template>(
-            `${API_ROOT}/templates/-/publish`,
-            {
-                categoryKey: input.categoryKey,
-                description: input.description,
-                generationTaskId: input.generationTaskId,
-                resultAssetId: input.resultAssetId,
-                tags: input.tags,
-                title: input.title,
-                visibility: input.visibility,
-            },
-            { headers: csrfHeaders() },
-        )
-    ).data;
+    const response = await apiClient.creationContent.publishTemplateFromResult(
+        { templateDraftRequest: input as TemplateDraftRequest },
+        { headers: csrfHeaders() },
+    );
+
+    return response.data as Template;
 }
 
 export async function submitOwnedTemplate(id: string): Promise<Template> {
-    return (
-        await axiosInstance.post<Template>(`${API_ROOT}/templates/${encodeURIComponent(id)}/submit`, undefined, {
-            headers: csrfHeaders(),
-        })
-    ).data;
+    const response = await apiClient.creationContent.submitTemplate({ name: id }, { headers: csrfHeaders() });
+
+    return response.data as Template;
 }
 
 export async function archiveOwnedTemplate(id: string): Promise<Template> {
-    return (
-        await axiosInstance.post<Template>(`${API_ROOT}/templates/${encodeURIComponent(id)}/self-archive`, undefined, {
-            headers: csrfHeaders(),
-        })
-    ).data;
+    const response = await apiClient.creationContent.archiveOwnedTemplate({ name: id }, { headers: csrfHeaders() });
+
+    return response.data as Template;
 }
 
 export async function editOwnedTemplate(id: string, input: EditOwnedTemplateInput): Promise<Template> {
-    return (
-        await axiosInstance.post<Template>(`${API_ROOT}/templates/${encodeURIComponent(id)}/edit`, input, {
-            headers: csrfHeaders(),
-        })
-    ).data;
+    const response = await apiClient.creationContent.editOwnedTemplate(
+        { name: id, templateOwnerUpdateRequest: input as TemplateOwnerUpdateRequest },
+        { headers: csrfHeaders() },
+    );
+
+    return response.data as Template;
 }
 
 export async function listPublicActivities(options: ActivityPageOptions = {}): Promise<ActivityPage> {
-    const response = await axiosInstance.get<ActivityPage>(`${API_ROOT}/activities/-/feed`, {
-        params: {
-            cursor: options.cursor ?? undefined,
-            limit: options.limit ?? 100,
-        },
+    const response = await apiClient.activity.getActivityFeed({
+        category: options.category ?? undefined,
+        cursor: options.cursor ?? undefined,
+        limit: options.limit ?? 100,
+        q: options.q?.trim() || undefined,
     });
 
-    return { ...response.data, items: response.data.items ?? [] };
+    return {
+        ...response.data,
+        items: (response.data.items ?? []) as Activity[],
+    };
+}
+
+export async function viewPublicTemplate(id: string): Promise<Template> {
+    const response = await apiClient.creationContent.viewTemplate({ name: id });
+
+    return response.data as Template;
 }

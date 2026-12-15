@@ -47,6 +47,7 @@ type ExploreDetailModalProps = {
     published?: boolean;
     publishing?: boolean;
     unpublishing?: boolean;
+    viewCount?: number;
 };
 
 export function ExploreDetailModal({
@@ -70,6 +71,7 @@ export function ExploreDetailModal({
     published = false,
     publishing = false,
     unpublishing = false,
+    viewCount,
 }: ExploreDetailModalProps) {
     const router = useRouter();
     const [audioPlaying, setAudioPlaying] = useState(false);
@@ -226,7 +228,7 @@ export function ExploreDetailModal({
                         published={published}
                         publishing={publishing}
                         unpublishing={unpublishing}
-                        viewCount={item.viewCount ?? 0}
+                        viewCount={viewCount ?? item.viewCount ?? 0}
                     />
                     {detailHref ? (
                         <Button

@@ -31,6 +31,7 @@ import { useConsoleSession } from "@/modules/_workspace/_console/composables/_se
 import { UserAvatar } from "@/modules/_workspace/_console/modules/identity/users/components/user-avatar";
 import {
     DOWNLOAD_URL_STALE_TIME,
+    WORK_VIEW_QUERY_KEY,
     type WorkDetail,
     type WorkRecord,
     followCreator,
@@ -67,7 +68,6 @@ import styles from "./styles/work-detail-view.module.css";
 
 const DETAIL_IMAGE_SIZES = "(max-width: 1023px) 100vw, 70vw";
 const RELATED_IMAGE_SIZES = "72px";
-const WORK_VIEW_QUERY_KEY = (name: string) => ["index", "work", "view", name] as const;
 
 type WorkDetailViewProps = {
     name: string;

@@ -1,12 +1,13 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 
 import dynamic from "next/dynamic";
 
 import type { AiCreationCatalog, AiCreationMediaMode } from "@pudans-dev/api-client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Button, Tabs, Tag } from "tdesign-react";
+import { CloseIcon } from "tdesign-icons-react";
+import { Button, Input, Tabs, Tag } from "tdesign-react";
 
 import { useMessagePrompt } from "@/hooks/ui/use-message-prompt";
 import { useEffectiveUserRole } from "@/hooks/utils/use-effective-user-role";
@@ -18,6 +19,7 @@ import { clearCreationReference, useCreationReference } from "@/stores/_workspac
 import { clearRemixPreset, useRemixPreset } from "@/stores/_workspace/remix-preset-store";
 import {
     beginTaskSubmission,
+    dismissTaskNotice,
     markTaskSubmissionFailed,
     markTaskSubmitted,
     useTaskStore,
@@ -42,21 +44,22 @@ import {
 import { CreateFeed, type TemplateScope } from "./components/create-feed";
 import {
     CREATE_CATEGORY_QUERY_KEY,
-    CREATE_MEDIA_FILTERS,
     CREATE_SECTIONS,
     type CreateMediaFilter,
     type CreateSection,
     isCreateSection,
+    resolveCreationOperation,
+    visibleCreateMediaFilters,
 } from "./composables/_create";
 import {
     CREATION_CATALOG_QUERY_KEY,
     checkPromptRisk,
     creationSettings,
     getCreationCatalog,
-    resolveCreationOperation,
     startCreationGeneration,
 } from "./composables/_generation";
 import { listPublicCategories } from "./composables/_public-content";
+import { shouldShowTaskNotice } from "./composables/_task-notice";
 import styles from "./styles/create-view.module.css";
 
 const FloatingChatComposer = dynamic(
@@ -127,52 +130,87 @@ function catalogModels(
 
 function availableMediaModes(
     modesByMediaMode: Partial<Record<ComposerMediaMode, readonly ComposerModelOption[]>>,
-    catalog: AiCreationCatalog | undefined,
 ): readonly ComposerMediaMode[] {
-    const configured = new Set(
-        (catalog?.mediaModes ?? []).flatMap((mode) => (mode.id && isCreationMediaMode(mode.id) ? [mode.id] : [])),
-    );
-
-    // 只展示目录中仍有已启用模型的媒体模式，停用能力后入口立即消失。
-    return CREATION_MEDIA_MODES.filter((mode) => configured.has(mode) && (modesByMediaMode[mode]?.length ?? 0) > 0);
+    return CREATION_MEDIA_MODES.filter((mode) => (modesByMediaMode[mode]?.length ?? 0) > 0);
 }
 
 export function CreateView() {
     const queryClient = useQueryClient();
     const [activeSection, setActiveSection] = useState<CreateSection>(CREATE_SECTIONS.discover);
-    const [activeCategory, setActiveCategory] = useState<string | null>(null);
+    const [activityCategory, setActivityCategory] = useState<string | null>(null);
     const [activeMediaType, setActiveMediaType] = useState<CreateMediaFilter>("ALL");
+    const [activityQuery, setActivityQuery] = useState("");
+    const [templateMediaFilter, setTemplateMediaFilter] = useState<CreateMediaFilter>("ALL");
+    const [templateQuery, setTemplateQuery] = useState("");
+    const deferredTemplateQuery = useDeferredValue(templateQuery.trim());
+    const deferredActivityQuery = useDeferredValue(activityQuery.trim());
     const [templateScope, setTemplateScope] = useState<TemplateScope>("public");
     const [templatePreset, setTemplatePreset] = useState<ComposerTemplatePreset | null>(null);
     const remixPreset = useRemixPreset();
     const creationReference = useCreationReference();
     const prompt = useMessagePrompt();
     const taskSync = useTaskStore();
+    const showTaskNotice = shouldShowTaskNotice(taskSync);
     const { ready, userRole } = useEffectiveUserRole();
     const isAdmin = ready && userRole === "admin";
     const creationCatalog = useQuery({
         queryKey: CREATION_CATALOG_QUERY_KEY,
         queryFn: getCreationCatalog,
     });
-    const categoryQuery = useQuery({
-        enabled: activeSection === CREATE_SECTIONS.templates && templateScope === "public",
+    const activityCategoriesQuery = useQuery({
+        enabled: activeSection === CREATE_SECTIONS.activities,
         queryFn: listPublicCategories,
         queryKey: CREATE_CATEGORY_QUERY_KEY,
     });
-    const categories = useMemo(() => categoryQuery.data ?? [], [categoryQuery.data]);
-    const categoryNotice = categoryQuery.isError
-        ? `内容分类加载失败：${consoleErrorMessage(categoryQuery.error)}`
+    const activityCategories = useMemo(() => activityCategoriesQuery.data ?? [], [activityCategoriesQuery.data]);
+    const activeActivityCategory =
+        activityCategory === null ||
+        activityCategoriesQuery.isPending ||
+        activityCategories.some((category) => category.key === activityCategory)
+            ? activityCategory
+            : null;
+    const activityCategoryNotice = activityCategoriesQuery.isError
+        ? `活动分类加载失败：${consoleErrorMessage(activityCategoriesQuery.error)}`
         : null;
     const catalog = creationCatalog.data;
     const catalogLoading = creationCatalog.isLoading;
     const modelsByMediaMode = useMemo(() => catalogModels(catalog), [catalog]);
-    const mediaModes = useMemo(() => availableMediaModes(modelsByMediaMode, catalog), [catalog, modelsByMediaMode]);
+    const mediaModes = useMemo(() => availableMediaModes(modelsByMediaMode), [modelsByMediaMode]);
+    const mediaFilters = useMemo(() => visibleCreateMediaFilters(mediaModes), [mediaModes]);
+    const templateMediaFilters = useMemo(() => mediaFilters.filter((filter) => filter.key !== "AUDIO"), [mediaFilters]);
+    const activeAvailableMediaType = mediaFilters.some((filter) => filter.key === activeMediaType)
+        ? activeMediaType
+        : "ALL";
+    const activeAvailableTemplateMediaType = templateMediaFilters.some((filter) => filter.key === templateMediaFilter)
+        ? templateMediaFilter
+        : "ALL";
     const modelCount = CREATION_MEDIA_MODES.reduce((count, mode) => count + (modelsByMediaMode[mode]?.length ?? 0), 0);
     const catalogNotice = creationCatalog.isError
         ? `创作目录加载失败：${consoleErrorMessage(creationCatalog.error)}`
         : !creationCatalog.isLoading && catalog && modelCount === 0
           ? "还没有可用的创作模型，请先在「AI 服务商」中启用模型并绑定渠道。"
           : null;
+
+    const warnedActivityCategoryRef = useRef<string | null>(null);
+
+    useEffect(() => {
+        if (
+            activeSection !== CREATE_SECTIONS.activities ||
+            activityCategory === null ||
+            activityCategoriesQuery.isPending
+        ) {
+            return;
+        }
+        if (!activityCategories.some((category) => category.key === activityCategory)) {
+            if (warnedActivityCategoryRef.current !== activityCategory) {
+                warnedActivityCategoryRef.current = activityCategory;
+                prompt.warning("当前分类已停用，已切换到全部");
+            }
+        } else {
+            warnedActivityCategoryRef.current = null;
+        }
+    }, [activeSection, activityCategory, activityCategories, activityCategoriesQuery.isPending, prompt]);
+
     const sectionTabs = [
         {
             label: "发现",
@@ -246,7 +284,7 @@ export function CreateView() {
             }
 
             const operation = resolveCreationOperation(
-                mode,
+                effectiveSubmission.mediaMode,
                 effectiveSubmission.toolMode,
                 effectiveSubmission.files.length > 0,
                 selectedModel.supportedModes,
@@ -279,10 +317,10 @@ export function CreateView() {
                 operation,
                 prompt: effectiveSubmission.prompt,
                 settings,
+                templateId: effectiveSubmission.templateId,
             });
             markTaskSubmitted(task, queryClient);
             setActiveSection(CREATE_SECTIONS.discover);
-            setActiveCategory(null);
             setActiveMediaType(mediaFilterFor(effectiveSubmission.mediaMode));
             prompt.success("生成任务已提交。");
         } catch (error) {
@@ -311,8 +349,9 @@ export function CreateView() {
 
                             if (isCreateSection(section)) {
                                 setActiveSection(section);
-                                setActiveCategory(null);
                                 setActiveMediaType("ALL");
+                                setTemplateMediaFilter("ALL");
+                                setTemplateQuery("");
                                 setTemplateScope("public");
                             }
                         }}
@@ -321,10 +360,12 @@ export function CreateView() {
                 </div>
                 {activeSection === CREATE_SECTIONS.discover ? (
                     <div aria-label="媒体类型" className={styles.filters} role="group">
-                        {CREATE_MEDIA_FILTERS.map((filter) => (
+                        {mediaFilters.map((filter) => (
                             <Button
-                                aria-pressed={activeMediaType === filter.key}
-                                className={`${styles.filter} ${activeMediaType === filter.key ? styles.filterActive : ""}`}
+                                aria-pressed={activeAvailableMediaType === filter.key}
+                                className={`${styles.filter} ${
+                                    activeAvailableMediaType === filter.key ? styles.filterActive : ""
+                                }`}
                                 key={filter.key}
                                 onClick={() => setActiveMediaType(filter.key)}
                                 shape="round"
@@ -360,74 +401,131 @@ export function CreateView() {
                         </Button>
                     </div>
                 ) : null}
-                {activeSection === CREATE_SECTIONS.templates && templateScope === "public" && categories.length > 0 ? (
-                    <div aria-label="内容分类" className={styles.filters} role="group">
-                        <Button
-                            aria-pressed={activeCategory === null}
-                            className={`${styles.filter} ${activeCategory === null ? styles.filterActive : ""}`}
-                            onClick={() => setActiveCategory(null)}
-                            shape="round"
-                            size="small"
-                            variant="text"
-                        >
-                            全部
-                        </Button>
-                        {categories.map((category) => (
+                {activeSection === CREATE_SECTIONS.templates ? (
+                    <div aria-label="模板筛选" className={styles.filters} role="group">
+                        <Input
+                            clearable
+                            onChange={(value) => setTemplateQuery(String(value))}
+                            placeholder="搜索模板标题、描述或提示词"
+                            style={{ maxWidth: 320, minWidth: 220 }}
+                            value={templateQuery}
+                        />
+                        {templateMediaFilters.map((filter) => (
                             <Button
-                                aria-pressed={activeCategory === category.key}
-                                className={`${styles.filter} ${activeCategory === category.key ? styles.filterActive : ""}`}
-                                key={category.key}
-                                onClick={() => setActiveCategory(category.key)}
+                                aria-pressed={activeAvailableTemplateMediaType === filter.key}
+                                className={`${styles.filter} ${
+                                    activeAvailableTemplateMediaType === filter.key ? styles.filterActive : ""
+                                }`}
+                                key={filter.key}
+                                onClick={() => setTemplateMediaFilter(filter.key)}
                                 shape="round"
                                 size="small"
                                 variant="text"
                             >
-                                {category.label}
+                                {filter.label}
                             </Button>
                         ))}
                     </div>
                 ) : null}
-                {activeSection === CREATE_SECTIONS.templates && templateScope === "public" && categoryNotice ? (
-                    <div className={styles.categoryNotice} role="status">
-                        {categoryNotice}
-                    </div>
+                {activeSection === CREATE_SECTIONS.activities ? (
+                    <>
+                        <div aria-label="活动筛选" className={styles.filters} role="group">
+                            <Input
+                                clearable
+                                onChange={(value) => setActivityQuery(String(value))}
+                                placeholder="搜索活动标题、描述或奖品"
+                                style={{ maxWidth: 320, minWidth: 220 }}
+                                value={activityQuery}
+                            />
+                        </div>
+                        {activityCategories.length > 0 ? (
+                            <div aria-label="活动分类" className={styles.filters} role="group">
+                                <Button
+                                    aria-pressed={activeActivityCategory === null}
+                                    className={`${styles.filter} ${
+                                        activeActivityCategory === null ? styles.filterActive : ""
+                                    }`}
+                                    onClick={() => setActivityCategory(null)}
+                                    shape="round"
+                                    size="small"
+                                    variant="text"
+                                >
+                                    全部
+                                </Button>
+                                {activityCategories.map((category) => (
+                                    <Button
+                                        aria-pressed={activeActivityCategory === category.key}
+                                        className={`${styles.filter} ${
+                                            activeActivityCategory === category.key ? styles.filterActive : ""
+                                        }`}
+                                        key={category.key}
+                                        onClick={() => setActivityCategory(category.key)}
+                                        shape="round"
+                                        size="small"
+                                        variant="text"
+                                    >
+                                        {category.label}
+                                    </Button>
+                                ))}
+                            </div>
+                        ) : null}
+                        {activityCategoryNotice ? (
+                            <div className={styles.categoryNotice} role="status">
+                                {activityCategoryNotice}
+                            </div>
+                        ) : null}
+                    </>
                 ) : null}
                 <div className={styles.feed}>
                     <CreateFeed
-                        category={activeCategory}
+                        activityCategory={activeActivityCategory}
+                        activityQuery={deferredActivityQuery}
                         isAdmin={isAdmin}
-                        mediaType={activeMediaType}
+                        mediaType={activeAvailableMediaType}
                         modelsByMediaMode={modelsByMediaMode}
                         onUseTemplate={setTemplatePreset}
                         section={activeSection}
+                        templateMediaType={activeAvailableTemplateMediaType}
+                        templateQuery={deferredTemplateQuery}
                         templateScope={templateScope}
                     />
                 </div>
             </div>
 
             <div className={styles.composerDock}>
-                {taskSync.submitting || taskSync.lastTaskId ? (
+                {showTaskNotice ? (
                     <div className={styles.composerNotice} role="status">
                         {taskSync.submitting ? (
-                            "正在提交生成任务…"
+                            <span className={styles.composerNoticeContent}>正在提交生成任务…</span>
                         ) : (
                             <>
-                                <span>最近任务 {taskSync.lastTaskId?.slice(0, 8)}</span>
-                                <Tag
+                                <span className={styles.composerNoticeContent}>
+                                    <span>最近任务 {taskSync.lastTaskId?.slice(0, 8)}</span>
+                                    <Tag
+                                        size="small"
+                                        theme={generationTaskStatusTheme(taskSync.lastTaskStatus)}
+                                        variant="light"
+                                    >
+                                        {generationTaskStatusLabel(taskSync.lastTaskStatus)}
+                                    </Tag>
+                                </span>
+                                <Button
+                                    aria-label="关闭最近任务提示"
+                                    className={styles.composerNoticeClose}
+                                    icon={<CloseIcon size={16} />}
+                                    onClick={() => dismissTaskNotice(taskSync.lastTaskId)}
                                     size="small"
-                                    style={{ marginLeft: 8 }}
-                                    theme={generationTaskStatusTheme(taskSync.lastTaskStatus)}
-                                    variant="light"
-                                >
-                                    {generationTaskStatusLabel(taskSync.lastTaskStatus)}
-                                </Tag>
+                                    title="关闭最近任务提示"
+                                    type="button"
+                                    variant="text"
+                                />
                             </>
                         )}
                     </div>
                 ) : null}
                 {catalogNotice ? (
                     <div className={styles.composerNotice} role="status">
-                        {catalogNotice}
+                        <span className={styles.composerNoticeContent}>{catalogNotice}</span>
                     </div>
                 ) : null}
                 {catalogLoading ? (
