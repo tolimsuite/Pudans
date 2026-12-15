@@ -10,6 +10,9 @@ import cn.tolim.pudans.contract.agent.AgentSession;
 import cn.tolim.pudans.contract.agent.dto.AgentSessionBatchDeleteRequest;
 import cn.tolim.pudans.contract.agent.dto.AgentSessionCreateRequest;
 import cn.tolim.pudans.contract.agent.dto.AgentSessionUpdateRequest;
+import cn.tolim.pudans.contract.creation.dto.ShareCreation;
+import cn.tolim.pudans.contract.creation.dto.ShareCreateRequest;
+import cn.tolim.pudans.core.creation.content.Shares;
 import cn.tolim.pudans.infra.exception.ApiException;
 import cn.tolim.pudans.infra.r2dbc.agent.AgentMessageEntity;
 import cn.tolim.pudans.infra.r2dbc.agent.AgentMessageRepository;
@@ -50,11 +53,14 @@ class AgentSessionsTest {
     @Mock
     AgentRuntimeStore records;
 
+    @Mock
+    Shares shares;
+
     private AgentSessions service;
 
     @BeforeEach
     void setUp() {
-        service = new AgentSessions(sessions, messages, projects, records);
+        service = new AgentSessions(sessions, messages, projects, records, shares);
     }
 
     @Test
@@ -113,6 +119,32 @@ class AgentSessionsTest {
                 .expectErrorSatisfies(error -> assertThat(error)
                         .isInstanceOfSatisfying(ApiException.class, api -> assertThat(api.getCode())
                                 .isEqualTo("agent-session-not-found")))
+                .verify();
+    }
+
+    @Test
+    void rejectsEveryOwnerOperationForAnotherUsersSession() {
+        var sessionId = UUID.randomUUID();
+        var messageId = UUID.randomUUID();
+        when(sessions.findByIdAndOwnerIdAndWorkspaceIdAndStatusNot(
+                        sessionId, "alice", "workspace-a", "deleted"))
+                .thenReturn(Mono.empty());
+
+        StepVerifier.create(service.view(OWNER, sessionId))
+                .expectErrorSatisfies(AgentSessionsTest::assertSessionNotFound)
+                .verify();
+        StepVerifier.create(service.messages(OWNER, sessionId, null, 20))
+                .expectErrorSatisfies(AgentSessionsTest::assertSessionNotFound)
+                .verify();
+        StepVerifier.create(service.updateMetadata(
+                        OWNER, sessionId, new AgentSessionUpdateRequest("Renamed", null, null, null)))
+                .expectErrorSatisfies(AgentSessionsTest::assertSessionNotFound)
+                .verify();
+        StepVerifier.create(service.delete(OWNER, sessionId))
+                .expectErrorSatisfies(AgentSessionsTest::assertSessionNotFound)
+                .verify();
+        StepVerifier.create(service.deleteMessage(OWNER, sessionId, messageId))
+                .expectErrorSatisfies(AgentSessionsTest::assertSessionNotFound)
                 .verify();
     }
 
@@ -294,21 +326,23 @@ class AgentSessionsTest {
     }
 
     @Test
-    void sharesAnOwnedSessionThroughTheAuthenticatedIndexRoute() {
+    void sharesAnOwnedSessionThroughAnExpiringPrivateLink() {
         var session = session();
-        when(sessions.findByIdAndOwnerIdAndWorkspaceIdAndStatusNot(
-                        session.getId(), "alice", "workspace-a", "deleted"))
-                .thenReturn(Mono.just(session));
+        var expiresAt = Instant.parse("2026-12-01T08:00:00Z");
+        var created = new ShareCreation(UUID.randomUUID(), "share-token", "/s/share-token", expiresAt);
+        when(shares.create(eq(OWNER), any(ShareCreateRequest.class))).thenReturn(Mono.just(created));
 
-        var share = service.share(OWNER, session.getId()).block();
+        var share = service.share(OWNER, session.getId(), 24).block();
 
         assertThat(share).isNotNull();
-        assertThat(share.path())
-                .isEqualTo(
-                        "/workspace/index?index=conversation&session="
-                                + session.getId()
-                                + "&active="
-                                + session.getId());
+        assertThat(share.id()).isEqualTo(created.id());
+        assertThat(share.path()).isEqualTo(created.url());
+        assertThat(share.expiresAt()).isEqualTo(expiresAt);
+        var captor = org.mockito.ArgumentCaptor.forClass(ShareCreateRequest.class);
+        org.mockito.Mockito.verify(shares).create(eq(OWNER), captor.capture());
+        assertThat(captor.getValue().resourceType()).isEqualTo("agent-session");
+        assertThat(captor.getValue().resourceId()).isEqualTo(session.getId());
+        assertThat(captor.getValue().ttlHours()).isEqualTo(24);
     }
 
     @Test
@@ -344,6 +378,14 @@ class AgentSessionsTest {
         var now = OffsetDateTime.now(ZoneOffset.UTC);
         var entity = AgentSessionEntity.create("alice", "workspace-a", "Planning", null, null, null, now);
         return entity;
+    }
+
+    private static void assertSessionNotFound(Throwable error) {
+        assertThat(error)
+                .isInstanceOfSatisfying(ApiException.class, api -> {
+                    assertThat(api.getStatusCode().value()).isEqualTo(404);
+                    assertThat(api.getCode()).isEqualTo("agent-session-not-found");
+                });
     }
 
     private static AgentMessageEntity message(UUID sessionId, Instant createdAt) {

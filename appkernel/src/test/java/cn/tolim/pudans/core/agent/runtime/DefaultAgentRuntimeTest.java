@@ -1021,11 +1021,11 @@ class DefaultAgentRuntimeTest {
     }
 
     @Test
-    void failsAfterThreeToolRounds() throws Exception {
+    void continuesToolRoundsWithoutAFixedLoopLimit() throws Exception {
         var context = context(List.of(WebTools.SEARCH));
         var run = givenBackend(context);
         when(webTools.searchSpecification()).thenReturn(specification(WebTools.SEARCH));
-        when(modelFactory.create(any(), any(), any(), any())).thenReturn(new LoopingToolModel());
+        when(modelFactory.create(any(), any(), any(), any())).thenReturn(new LoopingToolModel(5));
         when(capabilities.isEnabled(WebTools.SEARCH)).thenReturn(Mono.just(true));
         when(webTools.search(any(), any())).thenReturn(Mono.just(Map.of("query", "Pudans", "results", List.of())));
         when(records.insertToolCall(any()))
@@ -1033,29 +1033,22 @@ class DefaultAgentRuntimeTest {
         when(toolCalls.findById(any(UUID.class))).thenReturn(Mono.just(new AgentToolCallEntity()));
         when(toolCalls.save(any()))
                 .thenAnswer(invocation -> Mono.just(invocation.getArgument(0)));
-        var failed = new CountDownLatch(1);
-        var failedData = new AtomicReference<Map<String, Object>>();
+        var completed = new CountDownLatch(1);
         when(events.publish(any(), any(), anyString(), any())).thenAnswer(invocation -> {
             var type = invocation.getArgument(2, String.class);
-            @SuppressWarnings("unchecked")
-            var data = (Map<String, Object>) invocation.getArgument(3);
             return Mono.fromRunnable(() -> {
-                if (AgentRunEvents.RUN_FAILED.equals(type)) {
-                    failedData.set(data);
-                    failed.countDown();
+                if (AgentRunEvents.RUN_COMPLETED.equals(type)) {
+                    completed.countDown();
                 }
             });
         });
 
         runtime.start(context).block();
 
-        assertThat(failed.await(5, TimeUnit.SECONDS)).isTrue();
-        verify(webTools, times(3)).search(any(), any());
-        assertThat(run.getStatus()).isEqualTo("failed");
-        assertThat(run.getErrorCode()).isEqualTo("agent-max-tool-loops");
-        assertThat(failedData.get())
-                .containsEntry("errorMessage", "Agent 思考次数过多，已中止任务。")
-                .containsEntry("maxToolLoops", 3);
+        assertThat(completed.await(5, TimeUnit.SECONDS)).isTrue();
+        verify(webTools, times(5)).search(any(), any());
+        assertThat(run.getStatus()).isEqualTo("completed");
+        assertThat(run.getErrorCode()).isNull();
     }
 
     @Test
@@ -1495,11 +1488,28 @@ class DefaultAgentRuntimeTest {
 
     private static final class LoopingToolModel implements StreamingChatModel {
 
+        private final int maxToolCalls;
+
         private final AtomicInteger calls = new AtomicInteger();
+
+        private LoopingToolModel() {
+            this(Integer.MAX_VALUE);
+        }
+
+        private LoopingToolModel(int maxToolCalls) {
+            this.maxToolCalls = maxToolCalls;
+        }
 
         @Override
         public Flow.Publisher<ChatModelStreamingEvent> doChat(ChatRequest request) {
             var call = calls.incrementAndGet();
+
+            if (call > maxToolCalls) {
+                return publisher(new CompleteResponse(ChatResponse.builder()
+                        .aiMessage(AiMessage.from("done"))
+                        .tokenUsage(new TokenUsage(4, 2))
+                        .build()));
+            }
             return publisher(new CompleteResponse(ChatResponse.builder()
                     .aiMessage(AiMessage.builder()
                             .toolExecutionRequests(List.of(ToolExecutionRequest.builder()

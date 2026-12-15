@@ -11,6 +11,8 @@ import cn.tolim.pudans.contract.agent.dto.AgentSessionPage;
 import cn.tolim.pudans.contract.agent.dto.AgentSessionShare;
 import cn.tolim.pudans.contract.agent.dto.AgentSessionSummary;
 import cn.tolim.pudans.contract.agent.dto.AgentSessionUpdateRequest;
+import cn.tolim.pudans.contract.creation.dto.ShareCreateRequest;
+import cn.tolim.pudans.core.creation.content.Shares;
 import cn.tolim.pudans.infra.exception.ApiException;
 import cn.tolim.pudans.infra.r2dbc.agent.AgentMessageEntity;
 import cn.tolim.pudans.infra.r2dbc.agent.AgentMessageRepository;
@@ -56,6 +58,8 @@ public class AgentSessions {
     private final AgentProjects projects;
 
     private final AgentRuntimeStore records;
+
+    private final Shares shares;
 
     private Clock clock = Clock.systemUTC();
 
@@ -229,10 +233,11 @@ public class AgentSessions {
                 .map(AgentSessionBatchDeleteResult::new);
     }
 
-    // 分享返回需登录访问的会话深链，不生成匿名令牌。
-    public Mono<AgentSessionShare> share(RequestIdentity identity, UUID sessionId) {
-        return require(identity, sessionId).map(session -> new AgentSessionShare(
-                "/workspace/index?index=conversation&session=" + session.getId() + "&active=" + session.getId()));
+    // 分享复用内容分享的令牌、过期与访问统计能力，不再返回仅本人可用的深链。
+    public Mono<AgentSessionShare> share(RequestIdentity identity, UUID sessionId, Integer ttlHours) {
+        return shares
+                .create(identity, new ShareCreateRequest("agent-session", sessionId, ttlHours))
+                .map(created -> new AgentSessionShare(created.id(), created.url(), created.expiresAt()));
     }
 
     // 归档会话但不删除历史消息与运行记录。

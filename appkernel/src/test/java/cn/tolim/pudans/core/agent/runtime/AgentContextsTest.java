@@ -382,6 +382,24 @@ class AgentContextsTest {
                 .verify();
     }
 
+    @Test
+    void hidesCompactionFromAnotherOwner() {
+        var identity = new RequestIdentity("alice", "workspace-a");
+        var session = session();
+        when(sessions.require(identity, session.getId()))
+                .thenReturn(Mono.error(new ApiException(
+                        org.springframework.http.HttpStatus.NOT_FOUND,
+                        "agent-session-not-found",
+                        "Agent 会话不存在。")));
+
+        StepVerifier.create(contexts.compact(identity, session.getId()))
+                .expectErrorSatisfies(error -> {
+                    assertThat(error).isInstanceOf(ApiException.class);
+                    assertThat(((ApiException) error).getStatusCode().value()).isEqualTo(404);
+                })
+                .verify();
+    }
+
     private static AgentSessionEntity session() {
         var session = new AgentSessionEntity();
         session.setId(UUID.randomUUID());

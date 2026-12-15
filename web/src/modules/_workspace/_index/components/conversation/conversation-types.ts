@@ -17,6 +17,7 @@ export type ConversationTimelineMessage = {
     createdAt?: string;
     errorMessage?: string;
     id: string;
+    notice?: string;
     outputMessageId?: string;
     persisted?: AgentMessage;
     role: "assistant" | "system" | "user";

@@ -2,6 +2,7 @@ package cn.tolim.pudans.core.agent.endpoint;
 
 import static org.springdoc.core.fn.builders.apiresponse.Builder.responseBuilder;
 import static org.springdoc.core.fn.builders.content.Builder.contentBuilder;
+import static org.springdoc.core.fn.builders.parameter.Builder.parameterBuilder;
 import static org.springdoc.core.fn.builders.requestbody.Builder.requestBodyBuilder;
 import static org.springdoc.core.fn.builders.schema.Builder.schemaBuilder;
 
@@ -21,6 +22,7 @@ import cn.tolim.pudans.core.agent.runtime.AgentSessions;
 import cn.tolim.pudans.extension.contract.endpoint.CustomEndpoint;
 import cn.tolim.pudans.infra.exception.ApiException;
 import cn.tolim.pudans.infra.utils.ReactiveRequestIdentity;
+import io.swagger.v3.oas.annotations.enums.ParameterIn;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import org.springdoc.webflux.core.fn.SpringdocRouteBuilder;
@@ -95,8 +97,13 @@ public class AgentSessionEndpoint implements CustomEndpoint {
                         .tag(TAG)
                         .response(responseBuilder().implementation(AgentSession.class)))
                 .POST("/agentsessions/{name}/-/share", this::share, builder -> builder.operationId("shareAgentSession")
-                        .description("Build a sign-in protected share path for a conversation session.")
+                        .description("Create an expiring private share for an owned conversation session.")
                         .tag(TAG)
+                        .parameter(parameterBuilder()
+                                .name("ttlHours")
+                                .in(ParameterIn.QUERY)
+                                .required(false)
+                                .description("Share lifetime in hours, between 1 and 720."))
                         .response(responseBuilder().implementation(AgentSessionShare.class)))
                 .DELETE("/agentsessions/{name}", this::delete, builder -> builder.operationId("deleteAgentSession")
                         .description("Soft delete a conversation session owned by the current workspace.")
@@ -202,13 +209,16 @@ public class AgentSessionEndpoint implements CustomEndpoint {
                 .flatMap(session -> ServerResponse.ok().bodyValue(session));
     }
 
-    // 分享只返回当前用户可访问的深链，不绕过登录校验。
+    // 分享复用私有令牌链接，由服务端校验归属并生成访问地址。
     private Mono<ServerResponse> share(ServerRequest request) {
         var sessionId = uuid(request.pathVariable("name"), "agent-session-id-invalid");
+        var ttlHours = optionalInt(request, "ttlHours");
         return identity
                 .resolve(request)
-                .flatMap(owner -> sessions.share(owner, sessionId))
-                .flatMap(share -> audits.sessionShared(request, sessionId).thenReturn(share))
+                .flatMap(owner -> sessions.share(owner, sessionId, ttlHours))
+                .flatMap(share -> audits
+                        .sessionShared(request, sessionId, share.id(), share.expiresAt())
+                        .thenReturn(share))
                 .flatMap(share -> ServerResponse.ok().bodyValue(share));
     }
 
@@ -280,6 +290,18 @@ public class AgentSessionEndpoint implements CustomEndpoint {
             return AgentSessions.normalizeLimit(Integer.parseInt(raw));
         } catch (NumberFormatException error) {
             throw new ServerWebInputException("查询参数 'limit' 必须是整数。");
+        }
+    }
+
+    private static Integer optionalInt(ServerRequest request, String name) {
+        var raw = request.queryParam(name).orElse(null);
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        try {
+            return Integer.parseInt(raw);
+        } catch (NumberFormatException error) {
+            throw new ServerWebInputException("查询参数 '" + name + "' 必须是整数。");
         }
     }
 

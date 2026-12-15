@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import { useRouter, useSearchParams } from "next/navigation";
 
-import type { AgentMessage } from "@pudans-dev/api-client";
+import type { AgentMessage, AgentRun } from "@pudans-dev/api-client";
 import { infiniteQueryOptions, useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ActivityContent } from "@tdesign-react/chat";
 import { MessagePlugin } from "tdesign-react";
@@ -69,6 +69,8 @@ import {
     applyConversationRunFailure,
     applyConversationRunStatus,
     createConversationLiveRun,
+    isConversationRunProgressEvent,
+    withEmptyCompletionNotice,
 } from "./_conversation-run";
 import { startComposerGeneration } from "./_creation-generation";
 
@@ -77,6 +79,8 @@ const DRAFT_PHASE_KEY = "draft";
 const TERMINAL_EVENT_TYPES = new Set(["run.completed", "run.failed", "run.cancelled"]);
 const MAX_EVENT_RECONNECTS = 2;
 const EVENT_RECONNECT_DELAY_MS = 600;
+const RUN_STATUS_RECONCILE_TICK_MS = 1_000;
+const RUN_STATUS_RECONCILE_IDLE_MS = 6_000;
 const CONVERSATION_MESSAGE_PAGE_SIZE = 50;
 const CONVERSATION_MESSAGES_STALE_TIME = 30_000;
 
@@ -137,21 +141,33 @@ export function useConversationController() {
         () => new Set(persistedMessages.flatMap((message) => (message.id ? [message.id] : []))),
         [persistedMessages],
     );
+    const persistedAssistantRunIds = useMemo(
+        () =>
+            new Set(
+                persistedMessages.flatMap((message) =>
+                    message.role === "assistant" && message.runId ? [message.runId] : [],
+                ),
+            ),
+        [persistedMessages],
+    );
     const activeLiveRun = activeSessionId ? liveRuns[activeSessionId] : undefined;
     const composerVariant = requestedView ?? activeLiveRun?.answerMode ?? "chat";
     const messages = useMemo(() => {
-        const timeline = persistedMessages.map(conversationMessageFromAgent);
+        const timeline = persistedMessages.map(conversationMessageFromAgent).map(withEmptyCompletionNotice);
 
         if (!activeLiveRun) {
             return timeline;
         }
 
-        if (activeLiveRun.outputMessageId && persistedIds.has(activeLiveRun.outputMessageId)) {
+        if (
+            (activeLiveRun.outputMessageId && persistedIds.has(activeLiveRun.outputMessageId)) ||
+            persistedAssistantRunIds.has(activeLiveRun.runId)
+        ) {
             return timeline;
         }
 
         return [...timeline, conversationMessageFromLive(activeLiveRun)];
-    }, [activeLiveRun, persistedIds, persistedMessages]);
+    }, [activeLiveRun, persistedAssistantRunIds, persistedIds, persistedMessages]);
     const latestActivity = useMemo(() => latestConversationActivity(messages), [messages]);
     const running = isActiveRun(activeLiveRun);
     const activePhase = submissionPhases[activeSessionId ?? DRAFT_PHASE_KEY];
@@ -209,10 +225,18 @@ export function useConversationController() {
 
                 const liveRun = applyConversationRunStatus(createConversationLiveRun(run), run);
 
-                setLiveRuns((current) => ({
-                    ...current,
-                    [activeSessionId]: liveRun,
-                }));
+                setLiveRuns((current) => {
+                    const existing = current[activeSessionId];
+
+                    if (existing && existing.runId !== requestedRunId) {
+                        return current;
+                    }
+
+                    return {
+                        ...current,
+                        [activeSessionId]: liveRun,
+                    };
+                });
 
                 if (isActiveRun(liveRun)) {
                     void watchRunRef.current(liveRun);
@@ -224,19 +248,27 @@ export function useConversationController() {
                     return;
                 }
 
-                setLiveRuns((current) => ({
-                    ...current,
-                    [activeSessionId]: {
-                        answerMode: "chat",
-                        contents: [],
-                        errorMessage:
-                            error instanceof Error ? `无法恢复会话运行：${error.message}` : "无法恢复会话运行。",
-                        id: `live-${requestedRunId}`,
-                        runId: requestedRunId,
-                        sessionId: activeSessionId,
-                        status: "error",
-                    },
-                }));
+                setLiveRuns((current) => {
+                    const existing = current[activeSessionId];
+
+                    if (existing && existing.runId !== requestedRunId) {
+                        return current;
+                    }
+
+                    return {
+                        ...current,
+                        [activeSessionId]: {
+                            answerMode: "chat",
+                            contents: [],
+                            errorMessage:
+                                error instanceof Error ? `无法恢复会话运行：${error.message}` : "无法恢复会话运行。",
+                            id: `live-${requestedRunId}`,
+                            runId: requestedRunId,
+                            sessionId: activeSessionId,
+                            status: "error",
+                        },
+                    };
+                });
             }
         })();
 
@@ -594,6 +626,21 @@ export function useConversationController() {
         void messagesQuery.refetch();
     };
 
+    const applyRunStatusIfCurrent = (sessionId: string, runId: string, status: AgentRun) => {
+        setLiveRuns((current) => {
+            const latest = current[sessionId];
+
+            if (!latest || latest.runId !== runId) {
+                return current;
+            }
+
+            return {
+                ...current,
+                [sessionId]: applyConversationRunStatus(latest, status),
+            };
+        });
+    };
+
     const failRun = (sessionId: string, runId: string, message: string) => {
         setLiveRuns((current) => {
             const latest = current[sessionId];
@@ -613,133 +660,228 @@ export function useConversationController() {
         const sessionId = run.sessionId;
         let lastEventId: string | undefined;
         let finished = false;
+        let watching = true;
+        const watchController = new AbortController();
+        let reconciliationTimer: ReturnType<typeof setInterval> | undefined;
+        let reconciliationInFlight = false;
+        let lastProgressAt = Date.now();
+        let statusPromise: Promise<AgentRun> | undefined;
 
-        for (let attempt = 0; attempt <= MAX_EVENT_RECONNECTS; attempt += 1) {
-            const controller = new AbortController();
-            let terminal = false;
+        const stopReconciliation = () => {
+            if (reconciliationTimer !== undefined) {
+                clearInterval(reconciliationTimer);
+                reconciliationTimer = undefined;
+            }
+        };
 
-            subscriptionsRef.current.set(run.runId, controller);
+        const readRunStatus = () => {
+            if (!statusPromise) {
+                statusPromise = getConversationRunStatus(run.runId).finally(() => {
+                    statusPromise = undefined;
+                });
+            }
+
+            return statusPromise;
+        };
+
+        const finish = () => {
+            finished = true;
+            stopReconciliation();
+            watchController.abort();
+        };
+
+        const reconcileStatus = async () => {
+            if (!watching || finished || reconciliationInFlight) {
+                return;
+            }
+            if (Date.now() - lastProgressAt < RUN_STATUS_RECONCILE_IDLE_MS) {
+                return;
+            }
+
+            reconciliationInFlight = true;
             try {
-                await subscribeAgentRunEvents(run.runId, {
-                    lastEventId,
-                    onEvent: (event) => {
-                        if (event.type && TERMINAL_EVENT_TYPES.has(event.type)) {
-                            terminal = true;
-                        }
-                        if (event.type === "context.compacted") {
-                            void refreshSessionRef.current(sessionId);
-                        }
+                const status = await readRunStatus();
 
-                        setLiveRuns((current) => {
-                            const latest = current[sessionId];
+                if (!watching || finished) {
+                    return;
+                }
+                lastProgressAt = Date.now();
+                if (isTerminalRunStatus(status.status)) {
+                    applyRunStatusIfCurrent(sessionId, run.runId, status);
+                    finish();
+                }
+            } catch {
+                lastProgressAt = Date.now();
+            } finally {
+                reconciliationInFlight = false;
+            }
+        };
 
-                            if (!latest || latest.runId !== run.runId) {
-                                return current;
+        const startReconciliation = () => {
+            stopReconciliation();
+            lastProgressAt = Date.now();
+            reconciliationTimer = setInterval(() => {
+                void reconcileStatus();
+            }, RUN_STATUS_RECONCILE_TICK_MS);
+        };
+
+        const waitForTerminalStatus = async (initialStatus: AgentRun) => {
+            let status = initialStatus;
+
+            while (!finished && !watchController.signal.aborted) {
+                if (isTerminalRunStatus(status.status)) {
+                    applyRunStatusIfCurrent(sessionId, run.runId, status);
+                    finish();
+                    return;
+                }
+
+                await delay(RUN_STATUS_RECONCILE_IDLE_MS);
+                if (finished || watchController.signal.aborted) {
+                    return;
+                }
+                try {
+                    status = await readRunStatus();
+                } catch {
+                    if (!finished && !watchController.signal.aborted) {
+                        failRun(sessionId, run.runId, "无法查询运行状态，请刷新会话。");
+                    }
+                    return;
+                }
+            }
+        };
+
+        const settleAfterStreamFailure = async (error: unknown) => {
+            stopReconciliation();
+            try {
+                const status = await readRunStatus();
+                if (finished || watchController.signal.aborted) {
+                    return;
+                }
+                await waitForTerminalStatus(status);
+            } catch {
+                if (!finished && !watchController.signal.aborted) {
+                    const message =
+                        error instanceof Error
+                            ? `无法继续接收运行事件：${error.message}`
+                            : "无法继续接收运行事件，请刷新会话。";
+                    failRun(sessionId, run.runId, message);
+                }
+            }
+        };
+
+        subscriptionsRef.current.set(run.runId, watchController);
+        watchController.signal.addEventListener("abort", () => {
+            watching = false;
+            stopReconciliation();
+        });
+
+        try {
+            for (let attempt = 0; attempt <= MAX_EVENT_RECONNECTS; attempt += 1) {
+                if (finished || watchController.signal.aborted) {
+                    break;
+                }
+                let terminal = false;
+
+                startReconciliation();
+                try {
+                    await subscribeAgentRunEvents(run.runId, {
+                        lastEventId,
+                        onEvent: (event) => {
+                            if (finished) {
+                                return;
+                            }
+                            if (isConversationRunProgressEvent(event.type)) {
+                                lastProgressAt = Date.now();
+                            }
+                            if (event.type && TERMINAL_EVENT_TYPES.has(event.type)) {
+                                terminal = true;
+                            }
+                            if (event.type === "context.compacted") {
+                                void refreshSessionRef.current(sessionId);
                             }
 
-                            return {
-                                ...current,
-                                [sessionId]: applyConversationRunEvent(latest, event),
-                            };
-                        });
-                    },
-                    onEventId: (eventId) => {
-                        lastEventId = eventId;
-                    },
-                    signal: controller.signal,
-                });
-            } catch (error) {
-                if (controller.signal.aborted) {
-                    break;
-                }
-                if (isFatalStreamError(error)) {
-                    failRun(sessionId, run.runId, error.message);
-                    break;
-                }
-                if (attempt >= MAX_EVENT_RECONNECTS) {
-                    await reconcileRun(sessionId, run.runId, error);
-                    break;
-                }
-                await delay(EVENT_RECONNECT_DELAY_MS * (attempt + 1));
-                continue;
-            } finally {
-                if (subscriptionsRef.current.get(run.runId) === controller) {
-                    subscriptionsRef.current.delete(run.runId);
-                }
-            }
+                            setLiveRuns((current) => {
+                                const latest = current[sessionId];
 
-            if (terminal) {
-                finished = true;
-                break;
-            }
+                                if (!latest || latest.runId !== run.runId) {
+                                    return current;
+                                }
 
-            try {
-                const status = await getConversationRunStatus(run.runId);
+                                return {
+                                    ...current,
+                                    [sessionId]: applyConversationRunEvent(latest, event),
+                                };
+                            });
 
-                if (isTerminalRunStatus(status.status)) {
-                    setLiveRuns((current) => {
-                        const latest = current[sessionId];
-
-                        if (!latest || latest.runId !== run.runId) {
-                            return current;
-                        }
-
-                        return {
-                            ...current,
-                            [sessionId]: applyConversationRunStatus(latest, status),
-                        };
+                            if (terminal) {
+                                finish();
+                            }
+                        },
+                        onEventId: (eventId) => {
+                            lastEventId = eventId;
+                        },
+                        signal: watchController.signal,
                     });
+                } catch (error) {
+                    if (watchController.signal.aborted) {
+                        break;
+                    }
+                    if (isFatalStreamError(error)) {
+                        failRun(sessionId, run.runId, error.message);
+                        break;
+                    }
+                    if (attempt >= MAX_EVENT_RECONNECTS) {
+                        await settleAfterStreamFailure(error);
+                        break;
+                    }
+                    stopReconciliation();
+                    await delay(EVENT_RECONNECT_DELAY_MS * (attempt + 1));
+                    continue;
+                }
+
+                if (terminal) {
                     finished = true;
                     break;
                 }
-            } catch {
-                // 状态查询失败时继续按事件游标重连。
-            }
 
-            if (attempt >= MAX_EVENT_RECONNECTS) {
-                await reconcileRun(sessionId, run.runId, new Error("运行事件流多次中断。"));
-                break;
+                stopReconciliation();
+                let currentStatus: AgentRun | undefined;
+                try {
+                    currentStatus = await readRunStatus();
+
+                    if (!finished && isTerminalRunStatus(currentStatus.status)) {
+                        applyRunStatusIfCurrent(sessionId, run.runId, currentStatus);
+                        finished = true;
+                        break;
+                    }
+                } catch {
+                    // 状态查询失败时继续按事件游标重连。
+                }
+
+                if (finished || watchController.signal.aborted) {
+                    break;
+                }
+                if (attempt >= MAX_EVENT_RECONNECTS) {
+                    if (currentStatus) {
+                        await waitForTerminalStatus(currentStatus);
+                    } else {
+                        await settleAfterStreamFailure(new Error("运行事件流多次中断。"));
+                    }
+                    break;
+                }
+                await delay(EVENT_RECONNECT_DELAY_MS * (attempt + 1));
             }
-            await delay(EVENT_RECONNECT_DELAY_MS * (attempt + 1));
+        } finally {
+            watching = false;
+            stopReconciliation();
+            if (subscriptionsRef.current.get(run.runId) === watchController) {
+                subscriptionsRef.current.delete(run.runId);
+            }
+            watchController.abort();
         }
 
         if (finished) {
             void refreshSession(sessionId);
-        }
-    }
-
-    async function reconcileRun(sessionId: string, runId: string, error: unknown) {
-        try {
-            const run = await getConversationRunStatus(runId);
-            setLiveRuns((current) => {
-                const latest = current[sessionId];
-
-                if (!latest || latest.runId !== runId) {
-                    return current;
-                }
-
-                return {
-                    ...current,
-                    [sessionId]: applyConversationRunStatus(latest, run),
-                };
-            });
-        } catch {
-            const message =
-                error instanceof Error
-                    ? `无法继续接收运行事件：${error.message}`
-                    : "无法继续接收运行事件，请刷新会话。";
-            setLiveRuns((current) => {
-                const latest = current[sessionId];
-
-                if (!latest || latest.runId !== runId) {
-                    return current;
-                }
-
-                return {
-                    ...current,
-                    [sessionId]: applyConversationRunFailure(latest, message),
-                };
-            });
         }
     }
 

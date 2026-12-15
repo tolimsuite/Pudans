@@ -243,21 +243,6 @@ export async function setConversationSessionPinned(sessionId: string, pinned: bo
     return response.data as ConversationSession;
 }
 
-export async function shareConversationSession(sessionId: string): Promise<string> {
-    const response = await axiosInstance.post<{ path?: string }>(
-        `${API_ROOT}/agentsessions/${encodeURIComponent(sessionId)}/-/share`,
-        undefined,
-        { headers: csrfHeaders() },
-    );
-    const path = response.data.path?.trim();
-
-    if (!path) {
-        throw new Error("分享响应缺少会话链接。");
-    }
-
-    return path;
-}
-
 export async function deleteConversationSession(sessionId: string): Promise<void> {
     await axiosInstance.delete(`${API_ROOT}/agentsessions/${encodeURIComponent(sessionId)}`, {
         headers: csrfHeaders(),

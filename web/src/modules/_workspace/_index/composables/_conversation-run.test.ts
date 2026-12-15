@@ -110,7 +110,124 @@ test("cancelled and failed run status both terminate thinking", async () => {
     });
 });
 
+test("run.completed without visible text ends streaming and adds a notice", async () => {
+    const { EMPTY_RESPONSE_NOTICE, applyConversationRunEvent, createConversationLiveRun } = await runModule;
+    let current = createConversationLiveRun({
+        answerMode: "chat",
+        id: "run-empty",
+        sessionId: "session-empty",
+    } as AgentRun);
+
+    current = applyConversationRunEvent(current, event("message.start", { blockId: "empty-text" }));
+    current = applyConversationRunEvent(
+        current,
+        event("run.completed", { blockId: "empty-text", messageId: "message-empty", text: "" }),
+    );
+
+    assert.equal(current.status, "complete");
+    assert.equal(current.notice, EMPTY_RESPONSE_NOTICE);
+    assert.equal(current.contents.length, 0);
+    assert.ok(current.contents.every((item) => item.status !== "pending" && item.status !== "streaming"));
+});
+
+test("run.completed with visible text keeps the answer and omits the empty notice", async () => {
+    const { applyConversationRunEvent, createConversationLiveRun } = await runModule;
+    let current = createConversationLiveRun({
+        answerMode: "chat",
+        id: "run-text",
+        sessionId: "session-text",
+    } as AgentRun);
+
+    current = applyConversationRunEvent(
+        current,
+        event("message.delta", { blockId: "visible-text", delta: "正常回答" }),
+    );
+    current = applyConversationRunEvent(
+        current,
+        event("run.completed", { blockId: "visible-text", messageId: "message-visible", text: "" }),
+    );
+
+    assert.equal(current.status, "complete");
+    assert.equal(current.notice, undefined);
+    assert.equal(content(current, "visible-text").data, "正常回答");
+});
+
+test("completed status without visible text reconciles an empty run and preserves tools", async () => {
+    const { EMPTY_RESPONSE_NOTICE, applyConversationRunEvent, applyConversationRunStatus, createConversationLiveRun } =
+        await runModule;
+    let current = createConversationLiveRun({
+        answerMode: "work",
+        id: "run-tool",
+        sessionId: "session-tool",
+    } as AgentRun);
+
+    current = applyConversationRunEvent(
+        current,
+        event("tool.start", { input: "{}", toolCallId: "call-tool", toolName: "web_search" }),
+    );
+    current = applyConversationRunEvent(
+        current,
+        event("tool.result", {
+            result: "完成",
+            state: "succeeded",
+            toolCallId: "call-tool",
+            toolName: "web_search",
+        }),
+    );
+    current = applyConversationRunStatus(current, {
+        id: "run-tool",
+        outputMessageId: "message-tool",
+        sessionId: "session-tool",
+        status: "completed",
+    } as AgentRun);
+
+    assert.equal(current.status, "complete");
+    assert.equal(current.notice, EMPTY_RESPONSE_NOTICE);
+    assert.equal(toolExt(current, "call-tool").state, "succeeded");
+    assert.equal(content(current, "tool-call-tool").status, "complete");
+});
+
+test("keepalive pings do not count as run progress", async () => {
+    const { isConversationRunProgressEvent } = await runModule;
+
+    assert.equal(isConversationRunProgressEvent("ping"), false);
+    assert.equal(isConversationRunProgressEvent(undefined), false);
+    assert.equal(isConversationRunProgressEvent("message.delta"), true);
+    assert.equal(isConversationRunProgressEvent("run.completed"), true);
+});
+
+test("terminal run states are not revived by late events or status responses", async () => {
+    const {
+        applyConversationRunCancellation,
+        applyConversationRunEvent,
+        applyConversationRunStatus,
+        createConversationLiveRun,
+    } = await runModule;
+    const stopped = applyConversationRunCancellation(
+        createConversationLiveRun({
+            answerMode: "chat",
+            id: "run-stopped",
+            sessionId: "session-stopped",
+        } as AgentRun),
+    );
+
+    const lateEvent = applyConversationRunEvent(
+        stopped,
+        event("message.delta", { blockId: "late-text", delta: "迟到内容" }),
+    );
+    const lateStatus = applyConversationRunStatus(stopped, {
+        id: "run-stopped",
+        sessionId: "session-stopped",
+        status: "running",
+    } as AgentRun);
+
+    assert.equal(lateEvent.status, "stop");
+    assert.equal(lateEvent.contents.length, 0);
+    assert.equal(lateStatus.status, "stop");
+});
+
 test("history mapping never restores streaming states", async () => {
+    const { withEmptyCompletionNotice } = await runModule;
     const { conversationMessageFromAgent } = await utilsModule;
     const message = {
         assetIds: [],
@@ -126,14 +243,38 @@ test("history mapping never restores streaming states", async () => {
         usage: {},
     } as unknown as AgentMessage;
 
-    const mapped = conversationMessageFromAgent(message);
+    const mapped = withEmptyCompletionNotice(conversationMessageFromAgent(message));
     const mappedThinking = mapped.contents.find((item) => item.type === "thinking");
     const mappedTool = mapped.contents.find((item) => item.type === "toolcall");
 
     assert.equal(mapped.status, "complete");
+    assert.equal(mapped.notice, undefined);
     assert.equal(mappedThinking?.status, "complete");
     assert.equal(mappedThinking?.type === "thinking" ? mappedThinking.data.title : undefined, "已完成思考");
     assert.equal(mappedTool?.status, "complete");
+    assert.ok(mapped.contents.every((item) => item.status !== "streaming" && item.status !== "pending"));
+});
+
+test("history mapping adds the empty notice for an assistant message without visible text", async () => {
+    const { EMPTY_RESPONSE_NOTICE, withEmptyCompletionNotice } = await runModule;
+    const { conversationMessageFromAgent } = await utilsModule;
+    const message = {
+        assetIds: [],
+        content: {
+            text: "   ",
+            type: "text",
+        },
+        id: "message-empty",
+        role: "assistant",
+        sessionId: "session-empty",
+        toolCalls: [],
+        usage: {},
+    } as unknown as AgentMessage;
+
+    const mapped = withEmptyCompletionNotice(conversationMessageFromAgent(message));
+
+    assert.equal(mapped.status, "complete");
+    assert.equal(mapped.notice, EMPTY_RESPONSE_NOTICE);
     assert.ok(mapped.contents.every((item) => item.status !== "streaming" && item.status !== "pending"));
 });
 

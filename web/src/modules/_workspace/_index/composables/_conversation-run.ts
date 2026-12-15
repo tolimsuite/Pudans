@@ -1,11 +1,16 @@
 import type { AgentRun, AgentRunEvent } from "@pudans-dev/api-client";
 import type { AIMessageContent, ChatMessageStatus, ToolCall } from "@tdesign-react/chat";
 
+import type { ConversationTimelineMessage } from "../components/conversation/conversation-types";
+
+export const EMPTY_RESPONSE_NOTICE = "模型未返回可见内容，请重试或切换模型。";
+
 export type ConversationLiveRun = {
     answerMode: "chat" | "work";
     contents: AIMessageContent[];
     errorMessage?: string;
     id: string;
+    notice?: string;
     outputMessageId?: string;
     runId: string;
     sessionId: string;
@@ -28,6 +33,10 @@ export function createConversationLiveRun(run: AgentRun): ConversationLiveRun {
 }
 
 export function applyConversationRunEvent(current: ConversationLiveRun, event: AgentRunEvent): ConversationLiveRun {
+    if (isTerminalConversationRunStatus(current.status)) {
+        return current;
+    }
+
     const data = eventData(event);
 
     switch (event.type) {
@@ -88,12 +97,11 @@ export function applyConversationRunEvent(current: ConversationLiveRun, event: A
         case "context.compacted":
             return current;
         case "run.completed":
-            return {
-                ...current,
-                contents: completeContents(ensureCompletedText(current.contents, text(data.blockId), text(data.text))),
-                outputMessageId: text(data.messageId) || undefined,
-                status: "complete",
-            };
+            return completedConversationRun(
+                current,
+                completeContents(ensureCompletedText(current.contents, text(data.blockId), text(data.text))),
+                text(data.messageId) || undefined,
+            );
         case "run.failed":
             return applyConversationRunFailure(current, text(data.errorMessage) || "Agent 运行失败。");
         case "run.cancelled":
@@ -108,6 +116,7 @@ export function applyConversationRunFailure(current: ConversationLiveRun, errorM
         ...current,
         contents: interruptedContents(current.contents, "Agent 运行失败，工具调用已终止。"),
         errorMessage,
+        notice: undefined,
         status: "error",
     };
 }
@@ -116,19 +125,23 @@ export function applyConversationRunCancellation(current: ConversationLiveRun): 
     return {
         ...current,
         contents: stopContents(current.contents),
+        notice: undefined,
         status: "stop",
     };
 }
 
 export function applyConversationRunStatus(current: ConversationLiveRun, run: AgentRun): ConversationLiveRun {
+    if (isTerminalConversationRunStatus(current.status)) {
+        return current;
+    }
+
     switch (run.status) {
         case "completed":
-            return {
-                ...current,
-                contents: completeContents(current.contents),
-                outputMessageId: run.outputMessageId ?? current.outputMessageId,
-                status: "complete",
-            };
+            return completedConversationRun(
+                current,
+                completeContents(current.contents),
+                run.outputMessageId ?? current.outputMessageId,
+            );
         case "failed":
             return applyConversationRunFailure(current, run.errorMessage || "Agent 运行失败。");
         case "cancelled":
@@ -136,6 +149,36 @@ export function applyConversationRunStatus(current: ConversationLiveRun, run: Ag
         default:
             return { ...current, status: "streaming" };
     }
+}
+
+export function hasVisibleConversationContent(contents: AIMessageContent[]): boolean {
+    return contents.some(
+        (content) => (content.type === "markdown" || content.type === "text") && content.data.trim().length > 0,
+    );
+}
+
+export function withEmptyCompletionNotice(message: ConversationTimelineMessage): ConversationTimelineMessage {
+    if (
+        message.role !== "assistant" ||
+        message.status !== "complete" ||
+        message.notice ||
+        hasVisibleConversationContent(message.contents)
+    ) {
+        return message;
+    }
+
+    return {
+        ...message,
+        notice: EMPTY_RESPONSE_NOTICE,
+    };
+}
+
+export function isConversationRunProgressEvent(type: string | undefined): boolean {
+    return Boolean(type) && type !== "ping";
+}
+
+export function isTerminalConversationRunStatus(status: ChatMessageStatus): boolean {
+    return status === "complete" || status === "error" || status === "stop";
 }
 
 export function applyConversationApprovalDecision(
@@ -327,11 +370,7 @@ function approvalToolCall(value: unknown): ToolCallInput {
 }
 
 function ensureCompletedText(contents: AIMessageContent[], blockId: string, fallbackText: string): AIMessageContent[] {
-    const hasText = contents.some(
-        (content) => (content.type === "markdown" || content.type === "text") && content.data.trim().length > 0,
-    );
-
-    if (hasText || !fallbackText) {
+    if (hasVisibleConversationContent(contents) || !fallbackText.trim()) {
         return contents;
     }
 
@@ -344,6 +383,20 @@ function ensureCompletedText(contents: AIMessageContent[], blockId: string, fall
             type: "markdown",
         },
     ];
+}
+
+function completedConversationRun(
+    current: ConversationLiveRun,
+    contents: AIMessageContent[],
+    outputMessageId: string | undefined,
+): ConversationLiveRun {
+    return {
+        ...current,
+        contents,
+        notice: hasVisibleConversationContent(contents) ? undefined : EMPTY_RESPONSE_NOTICE,
+        outputMessageId: outputMessageId ?? current.outputMessageId,
+        status: "complete",
+    };
 }
 
 function toolCallExt(approvalId?: string, state?: string): Record<string, string> | undefined {
@@ -360,16 +413,21 @@ function toolCallExt(approvalId?: string, state?: string): Record<string, string
 }
 
 function completeContents(contents: AIMessageContent[]): AIMessageContent[] {
-    return contents.map((content) => {
-        if (content.type === "thinking") {
-            return {
-                ...content,
-                data: { ...content.data, title: "已完成思考" },
-                status: "complete" as const,
-            };
-        }
-        return { ...content, status: "complete" as const };
-    });
+    return contents
+        .filter(
+            (content) =>
+                !((content.type === "markdown" || content.type === "text") && content.data.trim().length === 0),
+        )
+        .map((content) => {
+            if (content.type === "thinking") {
+                return {
+                    ...content,
+                    data: { ...content.data, title: "已完成思考" },
+                    status: "complete" as const,
+                };
+            }
+            return { ...content, status: "complete" as const };
+        });
 }
 
 function stopContents(contents: AIMessageContent[]): AIMessageContent[] {

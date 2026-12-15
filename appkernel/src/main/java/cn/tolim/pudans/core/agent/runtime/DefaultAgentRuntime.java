@@ -96,10 +96,6 @@ public class DefaultAgentRuntime implements AgentRuntime {
 
     private static final Duration APPROVAL_TTL = Duration.ofMinutes(5);
 
-    private static final int MAX_ITERATIONS = 10;
-
-    private static final int MAX_TOOL_LOOPS = 3;
-
     private static final Duration RUN_TIMEOUT = Duration.ofSeconds(90);
 
     private static final int MAX_HISTORY_MESSAGES = 200;
@@ -582,15 +578,6 @@ public class DefaultAgentRuntime implements AgentRuntime {
             if (active.cancelled.get() || active.terminal.get()) {
                 return Mono.empty();
             }
-            if (active.iterations.incrementAndGet() > MAX_ITERATIONS) {
-                return finish(
-                        active,
-                        AgentRunEvents.RUN_FAILED,
-                        FAILED,
-                        "agent-max-iterations",
-                        "Agent 达到最大推理轮次。",
-                        Map.of("maxIters", MAX_ITERATIONS));
-            }
             var reply = new ReplyState();
             return events.publish(
                             active.context.runId(),
@@ -731,15 +718,6 @@ public class DefaultAgentRuntime implements AgentRuntime {
                 .build();
         active.messages.add(assistant);
         if (!requests.isEmpty()) {
-            if (active.toolRounds.incrementAndGet() > MAX_TOOL_LOOPS) {
-                return finish(
-                        active,
-                        AgentRunEvents.RUN_FAILED,
-                        FAILED,
-                        "agent-max-tool-loops",
-                        "Agent 思考次数过多，已中止任务。",
-                        Map.of("maxToolLoops", MAX_TOOL_LOOPS));
-            }
             return handleToolRequests(active, reply, message.text(), requests);
         }
         return persistAssistant(active, message).flatMap(messageId -> {
@@ -1556,10 +1534,6 @@ public class DefaultAgentRuntime implements AgentRuntime {
         private final List<ChatMessage> messages = new CopyOnWriteArrayList<>();
 
         private final Object approvalLock = new Object();
-
-        private final AtomicInteger iterations = new AtomicInteger();
-
-        private final AtomicInteger toolRounds = new AtomicInteger();
 
         private final AtomicInteger approvalsInFlight = new AtomicInteger();
 

@@ -1,3 +1,6 @@
 package cn.tolim.pudans.contract.agent.dto;
 
-public record AgentSessionShare(String path) {}
+import java.time.Instant;
+import java.util.UUID;
+
+public record AgentSessionShare(UUID id, String path, Instant expiresAt) {}
