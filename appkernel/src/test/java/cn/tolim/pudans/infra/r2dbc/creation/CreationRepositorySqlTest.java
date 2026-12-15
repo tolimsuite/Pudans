@@ -451,6 +451,32 @@ class CreationRepositorySqlTest {
     }
 
     @Test
+    void generationTaskRetryAfterFailurePreservesUnknownProviderState() {
+        var repository = new GenerationTaskStore(databaseClient);
+        var taskId = UUID.randomUUID();
+        var attemptId = UUID.randomUUID();
+
+        repository.retryAfterFailure(
+                taskId,
+                attemptId,
+                List.of(GenerationTask.Status.DISPATCHING),
+                "generation-provider-timeout",
+                "供应商请求超时。",
+                true,
+                true,
+                "provider-task-1",
+                NOW);
+
+        assertThat(queries.getLast())
+                .contains("provider_request_sent = :providerRequestSent")
+                .contains("CASE WHEN :preserveProviderReference")
+                .contains("COALESCE(:providerTaskId, provider_task_id)");
+        verify(lastSpec).bind("providerRequestSent", true);
+        verify(lastSpec).bind("preserveProviderReference", true);
+        verify(lastSpec).bind("providerTaskId", "provider-task-1");
+    }
+
+    @Test
     void generationTaskListFiltersBySessionBeforePagination() {
         var repository = new GenerationTaskStore(databaseClient);
         var sessionId = UUID.randomUUID();
@@ -476,6 +502,40 @@ class CreationRepositorySqlTest {
                 "status IN (:status0,:status1)");
         verify(lastSpec).bind("status0", "failed");
         verify(lastSpec).bind("status1", "cancelled");
+    }
+
+    @Test
+    void generationTaskActiveCountScopesByOwnerWorkspaceAndOpenStatuses() {
+        var repository = new GenerationTaskStore(databaseClient);
+
+        assertSql(
+                () -> repository.countActiveByOwner("alice", "workspace-a"),
+                "SELECT COUNT(*) AS active_count",
+                "owner_id = :ownerId",
+                "workspace_id = :workspaceId",
+                "status IN ('queued', 'retry_queued', 'dispatching',",
+                "'provider_running', 'downloading', 'archiving')");
+
+        verify(lastSpec).bind("ownerId", "alice");
+        verify(lastSpec).bind("workspaceId", "workspace-a");
+    }
+
+    @Test
+    void generationTaskRecoveryCursorUsesKeysetAfterBoundary() {
+        var repository = new GenerationTaskStore(databaseClient);
+        var afterCreatedAt = NOW.minusSeconds(60);
+        var afterId = UUID.randomUUID();
+
+        assertSql(
+                () -> repository.listRecoverableAfter(NOW, afterCreatedAt, afterId, 200),
+                "WHERE status IN ('queued', 'retry_queued', 'dispatching',",
+                "COALESCE(started_at, created_at) < CAST(:olderThan AS timestamptz)",
+                "AND (created_at, id) > (CAST(:afterCreatedAt AS timestamptz), CAST(:afterId AS uuid))",
+                "ORDER BY created_at, id",
+                "LIMIT :limit");
+
+        verify(lastSpec).bind("afterId", afterId);
+        verify(lastSpec).bind("limit", 200);
     }
 
     @Test
@@ -521,7 +581,7 @@ class CreationRepositorySqlTest {
     }
 
     @Test
-    void activityWritesCarryCategoryAndOfficialState() {
+    void activityWritesCarryCategoryOfficialStateAndPrizes() {
         var repository = new ActivityRepository(databaseClient);
         var activity = activity();
 
@@ -529,13 +589,33 @@ class CreationRepositorySqlTest {
                 () -> repository.insert(activity),
                 "category_key",
                 "official",
+                "prizes",
                 "RETURNING id, owner_id");
         assertSql(
                 () -> repository.updateContent(activity, NOW),
                 "UPDATE activities",
                 "category_key = :categoryKey",
                 "official = :official",
+                "prizes = :prizes",
                 "status NOT IN (:publishedStatus, :approvedStatus, :archivedStatus)");
+    }
+
+    @Test
+    void activityStatusUpdateRequiresTheExpectedStatus() {
+        var repository = new ActivityRepository(databaseClient);
+        var activityId = UUID.randomUUID();
+
+        assertSql(
+                () -> repository.updateStatus(
+                        activityId,
+                        CreationValues.CONTENT_STATUS_DRAFT,
+                        CreationValues.CONTENT_STATUS_APPROVED,
+                        CreationValues.VISIBILITY_PRIVATE,
+                        NOW),
+                "WHERE id = :id",
+                "status = :expectedStatus",
+                "RETURNING id, owner_id");
+        verify(lastSpec).bind("expectedStatus", CreationValues.CONTENT_STATUS_DRAFT);
     }
 
     @Test
@@ -558,6 +638,24 @@ class CreationRepositorySqlTest {
                 .isLessThan(query.indexOf("ORDER BY COALESCE(starts_at, created_at)"));
         assertThat(query.indexOf("LIMIT :fetchLimit"))
                 .isGreaterThan(query.indexOf("ORDER BY COALESCE(starts_at, created_at)"));
+    }
+
+    @Test
+    void workActivityFiltersUseApprovedSubmissionsAsTheSingleSource() {
+        var repository = new WorkRepository(databaseClient);
+        var activityId = UUID.randomUUID();
+        var work = work();
+
+        assertSql(
+                () -> repository.allFeed(null, null, activityId, null, null, null, 20),
+                "EXISTS (",
+                "FROM activity_submissions submission",
+                "submission.status = :approvedSubmissionStatus");
+        assertSql(
+                () -> repository.related(work, 12),
+                "JOIN activity_submissions related_submission",
+                "source_submission.work_id = :sourceId",
+                "related_submission.status = :approvedSubmissionStatus");
     }
 
     @Test
@@ -585,11 +683,13 @@ class CreationRepositorySqlTest {
         assertSql(
                 () -> repository.listAll(
                         activityId,
+                        null,
                         CreationValues.SUBMISSION_STATUS_SUBMITTED,
                         new CreationCursor.Position(NOW, submissionId),
                         21),
                 "submitted_at, id",
                 "CAST(:status AS varchar) IS NULL",
+                "CAST(:q AS varchar) IS NULL",
                 "LIMIT :fetchLimit");
         assertSql(
                 () -> repository.review(
@@ -625,15 +725,35 @@ class CreationRepositorySqlTest {
                         "alice", "workspace-a", "video", "submitted", null, 20),
                 "WHERE owner_id = :ownerId",
                 "AND workspace_id = :workspaceId",
+                "AND (CAST(:status AS varchar) IS NOT NULL OR status <> 'archived')",
                 "AND (CAST(:status AS varchar) IS NULL OR status = :status)",
                 "AND (CAST(:mediaType AS varchar) IS NULL OR media_type = :mediaType)",
                 "ORDER BY updated_at DESC, id DESC",
                 "LIMIT :fetchLimit");
         var query = queries.getLast();
+        assertThat(query.indexOf("status <> 'archived'"))
+                .isLessThan(query.indexOf("CAST(:cursorTime AS timestamptz)"));
         assertThat(query.indexOf("media_type = :mediaType"))
                 .isLessThan(query.indexOf("ORDER BY updated_at"));
         assertThat(query.indexOf("status = :status"))
                 .isLessThan(query.indexOf("LIMIT :fetchLimit"));
+    }
+
+    @Test
+    void ownedTemplateFeedDefaultsToNonArchivedAndStillSupportsExplicitArchivedStatus() {
+        var repository = new TemplateRepository(databaseClient);
+
+        assertSql(
+                () -> repository.ownedFeed("alice", "workspace-a", null, null, null, 20),
+                "AND (CAST(:status AS varchar) IS NOT NULL OR status <> 'archived')",
+                "AND (CAST(:status AS varchar) IS NULL OR status = :status)");
+        verify(lastSpec).bindNull("status", String.class);
+
+        assertSql(
+                () -> repository.ownedFeed("alice", "workspace-a", null, "archived", null, 20),
+                "AND (CAST(:status AS varchar) IS NOT NULL OR status <> 'archived')",
+                "AND (CAST(:status AS varchar) IS NULL OR status = :status)");
+        verify(lastSpec).bind("status", "archived");
     }
 
     @Test
@@ -645,6 +765,7 @@ class CreationRepositorySqlTest {
                 "status = :publishedStatus",
                 "visibility = :publicVisibility",
                 "published_at IS NOT NULL");
+        assertThat(queries.getLast()).doesNotContain("status <> 'archived'");
     }
 
     @Test
@@ -665,6 +786,7 @@ class CreationRepositorySqlTest {
                 "(CAST(:mediaType AS varchar) IS NULL OR media_type = :mediaType)",
                 "LIMIT :fetchLimit");
         var administrativeQuery = queries.getLast();
+        assertThat(administrativeQuery).doesNotContain("status <> 'archived'");
         assertThat(administrativeQuery.indexOf("media_type = :mediaType"))
                 .isLessThan(administrativeQuery.indexOf("ORDER BY updated_at"));
     }
@@ -708,6 +830,7 @@ class CreationRepositorySqlTest {
         assertSql(
                 () -> repository.updateStatus(
                         UUID.randomUUID(),
+                        CreationValues.CONTENT_STATUS_DRAFT,
                         CreationValues.CONTENT_STATUS_SUBMITTED,
                         CreationValues.VISIBILITY_PRIVATE,
                         null,
@@ -719,6 +842,36 @@ class CreationRepositorySqlTest {
                 "WHERE id = :id");
         verify(lastSpec).bind("status", CreationValues.CONTENT_STATUS_SUBMITTED);
         verify(lastSpec).bind("visibility", CreationValues.VISIBILITY_PRIVATE);
+    }
+
+    @Test
+    void approveAndPublishUsesOneAtomicConditionalStatement() {
+        var repository = new TemplateRepository(databaseClient);
+
+        assertSql(
+                () -> repository.approveAndPublish(UUID.randomUUID(), NOW),
+                "UPDATE creation_templates",
+                "status = :publishedStatus",
+                "visibility = :publicVisibility",
+                "WHERE id = :id",
+                "status = :submittedStatus",
+                "RETURNING id");
+
+        assertThat(queries).hasSize(1);
+        verify(lastSpec).bind("submittedStatus", CreationValues.CONTENT_STATUS_SUBMITTED);
+        verify(lastSpec).bind("publishedStatus", CreationValues.CONTENT_STATUS_PUBLISHED);
+    }
+
+    @Test
+    void publicTemplateFeedExcludesAudioLegacyRows() {
+        var repository = new TemplateRepository(databaseClient);
+
+        assertSql(
+                () -> repository.feed(null, null, null, null, 20),
+                "SELECT id, owner_id, workspace_id, name, title, description, media_type, operation, tool_mode",
+                "media_type IN ('image', 'video')",
+                "SELECT COUNT(*) FROM generation_tasks used_tasks",
+                "ORDER BY published_at DESC, id DESC");
     }
 
     @Test
@@ -743,7 +896,8 @@ class CreationRepositorySqlTest {
                         "WHERE id = :id",
                         "owner_id = :ownerId",
                         "workspace_id = :workspaceId",
-                        "AND (status IN (:draftStatus, :rejectedStatus)",
+                        "AND status = :expectedStatus",
+                        "AND (status IN (:draftStatus, :rejectedStatus, :approvedStatus)",
                         "OR (status = :publishedStatus AND visibility = :privateVisibility))",
                         "updated_at = :updatedAt");
         assertThat(update).doesNotContain("media_type = :mediaType");
@@ -752,6 +906,7 @@ class CreationRepositorySqlTest {
         verify(lastSpec).bind("workspaceId", IDENTITY.workspaceId());
         verify(lastSpec).bind("draftStatus", CreationValues.CONTENT_STATUS_DRAFT);
         verify(lastSpec).bind("rejectedStatus", CreationValues.CONTENT_STATUS_REJECTED);
+        verify(lastSpec).bind("approvedStatus", CreationValues.CONTENT_STATUS_APPROVED);
         verify(lastSpec).bind("publishedStatus", CreationValues.CONTENT_STATUS_PUBLISHED);
         verify(lastSpec).bind("privateVisibility", CreationValues.VISIBILITY_PRIVATE);
     }
@@ -765,11 +920,11 @@ class CreationRepositorySqlTest {
                 "UPDATE creation_templates",
                 "SET title = :title",
                 "WHERE id = :id",
-                "AND (status NOT IN (:publishedStatus, :approvedStatus, :archivedStatus)",
+                "AND status = :expectedStatus",
+                "AND (status NOT IN (:publishedStatus, :archivedStatus)",
                 "OR (status = :publishedStatus AND visibility = :privateVisibility))",
                 "RETURNING id");
         verify(lastSpec).bind("publishedStatus", CreationValues.CONTENT_STATUS_PUBLISHED);
-        verify(lastSpec).bind("approvedStatus", CreationValues.CONTENT_STATUS_APPROVED);
         verify(lastSpec).bind("archivedStatus", CreationValues.CONTENT_STATUS_ARCHIVED);
         verify(lastSpec).bind("privateVisibility", CreationValues.VISIBILITY_PRIVATE);
     }
