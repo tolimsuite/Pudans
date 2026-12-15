@@ -5,6 +5,7 @@ import cn.tolim.pudans.contract.creation.CreationValues;
 import cn.tolim.pudans.contract.creation.GenerationErrorNote;
 import cn.tolim.pudans.contract.creation.GenerationTask;
 import cn.tolim.pudans.contract.creation.GenerationTaskNote;
+import cn.tolim.pudans.contract.creation.Template;
 import cn.tolim.pudans.contract.creation.VoiceProfile;
 import cn.tolim.pudans.contract.creation.dto.GenerationTaskAttemptView;
 import cn.tolim.pudans.contract.creation.dto.GenerationTaskFailurePage;
@@ -20,6 +21,8 @@ import cn.tolim.pudans.contract.storage.StorageFileState;
 import cn.tolim.pudans.core.ai.catalog.AiCapabilities;
 import cn.tolim.pudans.core.ai.quota.AiPricing;
 import cn.tolim.pudans.core.ai.quota.AiQuotas;
+import cn.tolim.pudans.core.creation.content.ContentVisibility;
+import cn.tolim.pudans.core.creation.content.TemplateAttribution;
 import cn.tolim.pudans.core.creation.content.Voices;
 import cn.tolim.pudans.core.creation.provider.ProviderFailureClassifier;
 import cn.tolim.pudans.core.creation.provider.GenerationModelCatalog;
@@ -32,14 +35,17 @@ import cn.tolim.pudans.core.storage.FileRecords;
 import cn.tolim.pudans.core.storage.StorageFileQuery;
 import cn.tolim.pudans.core.user.Accounts;
 import cn.tolim.pudans.infra.exception.ApiException;
+import cn.tolim.pudans.infra.properties.CreationProperties;
 import cn.tolim.pudans.infra.r2dbc.agent.AgentRunRepository;
 import cn.tolim.pudans.infra.r2dbc.agent.AgentSessionRepository;
 import cn.tolim.pudans.infra.r2dbc.creation.AssetRepository;
 import cn.tolim.pudans.infra.r2dbc.creation.GenerationTaskStore;
+import cn.tolim.pudans.infra.r2dbc.creation.TemplateRepository;
 import cn.tolim.pudans.infra.utils.Digests;
 import cn.tolim.pudans.infra.utils.RequestIdentity;
 import java.math.BigDecimal;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -152,6 +158,8 @@ public class GenerationTasks {
 
     private final GenerationSensitivePromptGuard sensitivePromptGuard;
 
+    private final TemplateRepository templateRepository;
+
     private final FileRecords fileRecords;
 
     private final AiPricing pricing;
@@ -171,6 +179,10 @@ public class GenerationTasks {
     private final AgentRunRepository agentRuns;
 
     private final PermissionDirectory permissions;
+
+    private final CreationProperties properties;
+
+    private final AiTaskRetryQueue retryQueue;
 
     private Clock clock = Clock.systemUTC();
 
@@ -208,24 +220,44 @@ public class GenerationTasks {
                                 HttpStatus.CONFLICT,
                                 "generation-idempotency-key-conflict",
                                 "幂等键已被其他归属使用。")))
-                .switchIfEmpty(Mono.defer(() -> prepareQuote(identity, request)
-                        .flatMap(prepared -> assertPromptSubmissionAllowed(identity, request, prepared.provider())
-                                .then(Mono.defer(() -> reserve(
-                                                identity, roles, request, prepared.quote())
-                                        .flatMap(reserved -> ensureParent(
-                                                        identity, request.parentTaskId())
-                                                .then(Mono.defer(() -> insert(
-                                                        identity,
-                                                        request,
-                                                        scopedKey,
-                                                        reserved.taskId(),
-                                                        prepared.mediaType(),
-                                                        prepared.operation(),
-                                                        prepared.settings(),
-                                                        reserved.reservation().id())))
-                                                .onErrorResume(error -> releaseQuietly(
-                                                                reserved.reservation().id())
-                                                        .then(Mono.error(error)))))))));
+                .switchIfEmpty(Mono.defer(() -> startNewTask(identity, roles, request, scopedKey)));
+    }
+
+    private Mono<StartResult> startNewTask(
+            RequestIdentity identity,
+            Collection<String> roles,
+            GenerationTaskStartRequest request,
+            String scopedKey) {
+        return ensureUserTaskCapacity(identity)
+                .then(Mono.defer(() -> prepareQuote(identity, request)))
+                .flatMap(prepared -> assertPromptSubmissionAllowed(
+                                identity, request, prepared.provider())
+                        .then(Mono.defer(() -> reserve(identity, roles, request, prepared.quote())))
+                        .flatMap(reserved -> ensureParent(identity, request.parentTaskId())
+                                .then(Mono.defer(() -> insert(
+                                        identity,
+                                        request,
+                                        scopedKey,
+                                        reserved.taskId(),
+                                        prepared.mediaType(),
+                                        prepared.operation(),
+                                        prepared.settings(),
+                                        reserved.reservation().id())))
+                                .onErrorResume(error -> releaseQuietly(
+                                                reserved.reservation().id())
+                                        .then(Mono.error(error)))));
+    }
+
+    // 同一归属的活跃任务超过上限时拒绝继续创建，避免单用户挤占队列。
+    private Mono<Void> ensureUserTaskCapacity(RequestIdentity identity) {
+        return store
+                .countActiveByOwner(identity.ownerId(), identity.workspaceId())
+                .flatMap(count -> count >= properties.getMaxActiveTasksPerUser()
+                        ? Mono.error(new ApiException(
+                                HttpStatus.TOO_MANY_REQUESTS,
+                                GenerationTask.ACTIVE_LIMIT_CODE,
+                                GenerationTask.ACTIVE_LIMIT_MESSAGE))
+                        : Mono.empty());
     }
 
     // 只读报价复用启动校验链，不落库也不预占，供前端确认积分。
@@ -245,8 +277,55 @@ public class GenerationTasks {
         if (validation != null) {
             return Mono.error(validation);
         }
-        return validateAgentScope(identity, request)
+        return validateTemplate(identity, request)
+                .then(Mono.defer(() -> validateAgentScope(identity, request)))
                 .then(Mono.defer(() -> resolveQuote(identity, request)));
+    }
+
+    // 模板只能引用当前身份可见的公开已上架模板或本人模板，越权统一按不存在处理。
+    private Mono<Void> validateTemplate(
+            RequestIdentity identity, GenerationTaskStartRequest request) {
+        var templateId = request.templateId();
+        if (templateId == null) {
+            return Mono.empty();
+        }
+        var mediaType = GenerationTask.MediaType.fromCode(request.mediaType());
+        var operation = GenerationTask.Operation.fromCode(request.operation());
+        var hasInputs = !inputAssetIds(request).isEmpty();
+        return templateRepository
+                .findById(templateId)
+                .flatMap(template -> {
+                    if ("audio".equals(template.mediaType())) {
+                        return Mono.error(new ApiException(
+                                HttpStatus.BAD_REQUEST,
+                                "template-media-type-unsupported",
+                                "音频模板暂不支持用于生成。"));
+                    }
+                    if (!ContentVisibility.templateVisibleTo(template, identity)) {
+                        return Mono.error(new ApiException(
+                                HttpStatus.NOT_FOUND,
+                                "template-not-found",
+                                "模板不存在或当前身份不可使用。"));
+                    }
+                    if (!TemplateAttribution.mediaMatches(template, mediaType.getCode())) {
+                        return Mono.error(new ApiException(
+                                HttpStatus.BAD_REQUEST,
+                                "template-media-type-mismatch",
+                                "模板媒体类型与当前生成不一致。"));
+                    }
+                    if (!TemplateAttribution.operationMatches(template, operation.getCode(), hasInputs)) {
+                        return Mono.error(new ApiException(
+                                HttpStatus.BAD_REQUEST,
+                                "template-operation-mismatch",
+                                "模板生成模式与当前生成不一致。"));
+                    }
+                    return Mono.just(template);
+                })
+                .switchIfEmpty(Mono.error(new ApiException(
+                        HttpStatus.NOT_FOUND,
+                        "template-not-found",
+                        "模板不存在或当前身份不可使用。")))
+                .then();
     }
 
     // 报价只读目录与价格，不落库也不预占；模型能力不符直接拒绝。
@@ -735,6 +814,7 @@ public class GenerationTasks {
                 return Mono.error(modeError);
             }
             return rejectForbiddenRetry(task)
+                    .then(Mono.defer(() -> ensureUserTaskCapacity(identity)))
                     .then(Mono.defer(() -> validateAssetOwnership(
                                     identity, task.inputAssetIds(), task.parentAssetId())
                             .then(Mono.defer(() -> retryAfterAssetCheck(task, roles)))));
@@ -849,17 +929,39 @@ public class GenerationTasks {
     Mono<GenerationTask> scheduleRetry(
             UUID taskId,
             UUID attemptId,
+            int attemptNo,
             String errorCode,
             String errorMessage,
-            String providerTaskId) {
-        return store.retryAfterFailure(
-                taskId,
-                attemptId,
-                PROCESSING_EXPECTED,
-                errorCode,
-                errorMessage,
-                providerTaskId,
-                now());
+            boolean providerRequestSent,
+            boolean preserveProviderReference,
+            String providerTaskId,
+            Duration retryAfter) {
+        var dueAt = now().plus(GenerationRetryPolicy.delay(attemptNo, retryAfter));
+        return store
+                .retryAfterFailure(
+                        taskId,
+                        attemptId,
+                        PROCESSING_EXPECTED,
+                        errorCode,
+                        errorMessage,
+                        providerRequestSent,
+                        preserveProviderReference,
+                        providerTaskId,
+                        now())
+                .flatMap(queued -> retryQueue
+                        .schedule(taskId, dueAt)
+                        .onErrorResume(error -> {
+                            log.warn("生成任务延迟重试入队失败，回退为立即入队：task={}", taskId, error);
+                            return queue.enqueue(taskId, "retry-fallback").then();
+                        })
+                        .thenReturn(queued));
+    }
+
+    Mono<Void> schedulePoll(UUID taskId, Instant dueAt) {
+        return retryQueue.schedule(taskId, dueAt).onErrorResume(error -> {
+            log.warn("生成任务轮询调度失败，回退为立即入队：task={}", taskId, error);
+            return queue.enqueue(taskId, "poll-fallback").then();
+        });
     }
 
     // 官方确认敏感后记录短期同提示词保护，不覆盖任务失败结果。
@@ -1165,6 +1267,7 @@ public class GenerationTasks {
                 request.runId(),
                 request.parentTaskId(),
                 request.parentAssetId(),
+                request.templateId(),
                 mediaType,
                 operation,
                 request.modelId(),
@@ -1182,7 +1285,7 @@ public class GenerationTasks {
                 now(),
                 null,
                 null);
-        return store.insertIfAbsent(task).flatMap(insertion -> {
+        return store.insertIfAbsent(task, properties.getMaxActiveTasksPerUser()).flatMap(insertion -> {
             if (!insertion.created()) {
                 var existing = insertion.task();
                 if (!Objects.equals(existing.ownerId(), identity.ownerId())
@@ -1724,11 +1827,28 @@ public class GenerationTasks {
                     SENSITIVE_RETRY_MESSAGE));
         }
         return latestAttempt(task.id()).flatMap(attempt -> {
-            if (taskSensitive(task, attempt.orElse(null))) {
+            var latest = attempt.orElse(null);
+            if (taskSensitive(task, latest)) {
                 return Mono.error(new ApiException(
                         HttpStatus.CONFLICT,
                         "generation-sensitive-retry-forbidden",
                         SENSITIVE_RETRY_MESSAGE));
+            }
+            if (latest != null
+                    && (StringUtils.hasText(latest.errorCode())
+                            || StringUtils.hasText(latest.errorMessage()))) {
+                var classification = ProviderFailureClassifier.classify(
+                        latest.errorCode(),
+                        latest.errorMessage(),
+                        null,
+                        null,
+                        ProviderFailureClassifier.Stage.RETRY);
+                if (!ProviderFailureClassifier.canRetry(classification)) {
+                    return Mono.error(new ApiException(
+                            HttpStatus.CONFLICT,
+                            "generation-task-not-retryable",
+                            "该失败不支持重试，请调整参数或重新创建任务。"));
+                }
             }
             return Mono.empty();
         });
@@ -1824,6 +1944,7 @@ public class GenerationTasks {
                 task.workspaceId(),
                 workspaceName,
                 task.sessionId(),
+                task.templateId(),
                 task.mediaType().getCode(),
                 task.operation().getCode(),
                 task.modelId(),

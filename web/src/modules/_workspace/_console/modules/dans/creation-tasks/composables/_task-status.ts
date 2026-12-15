@@ -10,6 +10,9 @@ const ACTIVE_TASK_STATUSES = new Set([
     "retry_queued",
 ]);
 
+// 取消集合与后端 GenerationTasks.CANCELLABLE 保持一致，不把下载或归档阶段纳入。
+const CANCELLABLE_TASK_STATUSES = new Set(["queued", "retry_queued", "dispatching", "provider_running"]);
+
 // 进度来自真实任务阶段，用于前台展示可核对的阶段值而非供应商百分比。
 const TASK_PROGRESS: Record<string, number> = {
     archiving: 90,
@@ -115,6 +118,7 @@ const INVALID_REQUEST_ERROR_CODES = new Set([
 ]);
 
 const ATTEMPTS_EXHAUSTED_CODE = "generation-attempts-exhausted";
+export const GENERATION_PROVIDER_CANCEL_FAILED_CODE = "generation-provider-cancel-failed";
 
 const GENERATION_TASK_MAX_ATTEMPTS = 3;
 
@@ -468,6 +472,31 @@ export function generationTaskStatusTheme(status?: string | null): GenerationSta
 // 用同一份状态集合驱动前后台轮询判断。
 export function isActiveGenerationTaskStatus(status?: string | null): boolean {
     return ACTIVE_TASK_STATUSES.has(status ?? "");
+}
+
+export function isGenerationTaskCancellable(status?: string | null): boolean {
+    return CANCELLABLE_TASK_STATUSES.has(status ?? "");
+}
+
+export type GenerationTaskCancelNotice = {
+    message: string;
+    tone: "success" | "warning";
+};
+
+export function generationTaskCancelNotice(task?: {
+    errorCode?: string | null;
+    errorMessage?: string | null;
+    status?: string | null;
+}): GenerationTaskCancelNotice {
+    const providerCancelFailed =
+        task?.status === "cancelled" &&
+        (task.errorCode?.trim() === GENERATION_PROVIDER_CANCEL_FAILED_CODE || Boolean(task.errorMessage?.trim()));
+
+    if (providerCancelFailed) {
+        return { message: "已取消本地任务，供应商侧可能稍后停止。", tone: "warning" };
+    }
+
+    return { message: "已提交取消请求。", tone: "success" };
 }
 
 // 未知状态返回 0，界面据此不展示虚假进度。

@@ -2,8 +2,11 @@ package cn.tolim.pudans.core.creation.provider;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import cn.tolim.pudans.core.ai.gateway.ProviderHttpException;
+import java.time.Duration;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpStatus;
 
 class ProviderFailureClassifierTest {
 
@@ -87,6 +90,42 @@ class ProviderFailureClassifierTest {
     }
 
     @Test
+    void keepsKnownTransientInternalFailuresRetryable() {
+        assertThat(ProviderFailureClassifier.classify(
+                        null,
+                        "request timed out",
+                        "dashscope",
+                        null,
+                        ProviderFailureClassifier.Stage.INTERNAL)
+                .retryable())
+                .isTrue();
+        assertThat(ProviderFailureClassifier.classify(
+                        "generation-provider-status-unavailable",
+                        "供应商没有返回任务状态。",
+                        "dashscope",
+                        503,
+                        ProviderFailureClassifier.Stage.INTERNAL)
+                .retryable())
+                .isTrue();
+        assertThat(ProviderFailureClassifier.classify(
+                        "provider-error",
+                        "request failed",
+                        "dashscope",
+                        503,
+                        ProviderFailureClassifier.Stage.INTERNAL)
+                .retryable())
+                .isTrue();
+        assertThat(ProviderFailureClassifier.classify(
+                        "internal-orchestration-failed",
+                        "内部处理失败",
+                        "dashscope",
+                        null,
+                        ProviderFailureClassifier.Stage.INTERNAL)
+                .kind())
+                .isEqualTo(ProviderFailureClassifier.Kind.UNKNOWN);
+    }
+
+    @Test
     void sanitizesRawProviderJsonAndUnknownErrors() {
         var classification = ProviderFailureClassifier.classify(
                 "generation-task-failed",
@@ -115,6 +154,38 @@ class ProviderFailureClassifierTest {
                         MediaGenerationGateway.INPUT_ASSET_URL_UNAVAILABLE_CODE,
                         MediaGenerationGateway.INPUT_ASSET_URL_UNAVAILABLE_MESSAGE))
                 .isFalse();
+    }
+
+    @Test
+    void keepsProviderRetryAfterOnRetryableFailures() {
+        var error = new MediaGenerationGateway.Failure(
+                MediaGenerationGateway.RATE_LIMITED_CODE,
+                MediaGenerationGateway.RATE_LIMITED_MESSAGE,
+                false,
+                new ProviderHttpException(
+                        HttpStatus.TOO_MANY_REQUESTS,
+                        "ai-provider-request-http-error",
+                        "供应商接口返回 HTTP 429。",
+                        Duration.ofSeconds(30),
+                        null));
+
+        var classification = ProviderFailureClassifier.classify(
+                error, "minimax", ProviderFailureClassifier.Stage.SUBMIT);
+
+        assertThat(classification.retryable()).isTrue();
+        assertThat(classification.retryAfter()).isEqualTo(Duration.ofSeconds(30));
+    }
+
+    @Test
+    void treatsResultArchiveFailuresAsRetryable() {
+        var classification = ProviderFailureClassifier.classify(
+                ProviderFailureClassifier.ARCHIVE_FAILED_CODE,
+                ProviderFailureClassifier.ARCHIVE_FAILED_MESSAGE,
+                "minimax",
+                null,
+                ProviderFailureClassifier.Stage.POLL);
+
+        assertThat(classification.retryable()).isTrue();
     }
 
     private static ProviderFailureClassifier.Classification classify(

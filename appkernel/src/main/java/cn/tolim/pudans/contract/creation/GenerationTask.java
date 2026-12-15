@@ -18,6 +18,7 @@ public record GenerationTask(
         UUID runId,
         UUID parentTaskId,
         UUID parentAssetId,
+        UUID templateId,
         MediaType mediaType,
         Operation operation,
         UUID modelId,
@@ -35,6 +36,10 @@ public record GenerationTask(
         Instant createdAt,
         Instant startedAt,
         Instant finishedAt) {
+
+    public static final String ACTIVE_LIMIT_CODE = "generation-user-active-limit";
+
+    public static final String ACTIVE_LIMIT_MESSAGE = "当前进行中的生成任务过多，请稍后再试。";
 
     public GenerationTask {
         if (id == null) {
@@ -60,6 +65,59 @@ public record GenerationTask(
                 : Collections.unmodifiableMap(new LinkedHashMap<>(settings));
         inputAssetIds = inputAssetIds == null ? List.of() : List.copyOf(inputAssetIds);
         resultAssetIds = resultAssetIds == null ? List.of() : List.copyOf(resultAssetIds);
+    }
+
+    public GenerationTask(
+            UUID id,
+            String ownerId,
+            String workspaceId,
+            UUID sessionId,
+            UUID runId,
+            UUID parentTaskId,
+            UUID parentAssetId,
+            MediaType mediaType,
+            Operation operation,
+            UUID modelId,
+            String prompt,
+            Map<String, Object> settings,
+            List<String> inputAssetIds,
+            Status status,
+            boolean providerRequestSent,
+            String providerTaskId,
+            List<String> resultAssetIds,
+            String errorCode,
+            String errorMessage,
+            UUID quotaReservationId,
+            String idempotencyKey,
+            Instant createdAt,
+            Instant startedAt,
+            Instant finishedAt) {
+        this(
+                id,
+                ownerId,
+                workspaceId,
+                sessionId,
+                runId,
+                parentTaskId,
+                parentAssetId,
+                null,
+                mediaType,
+                operation,
+                modelId,
+                prompt,
+                settings,
+                inputAssetIds,
+                status,
+                providerRequestSent,
+                providerTaskId,
+                resultAssetIds,
+                errorCode,
+                errorMessage,
+                quotaReservationId,
+                idempotencyKey,
+                createdAt,
+                startedAt,
+                finishedAt);
     }
 
     public boolean terminal() {

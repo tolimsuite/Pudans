@@ -3,6 +3,7 @@ package cn.tolim.pudans.core.creation.task;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -19,6 +20,7 @@ import static org.mockito.Mockito.when;
 import cn.tolim.pudans.contract.creation.Asset;
 import cn.tolim.pudans.contract.creation.GenerationErrorNote;
 import cn.tolim.pudans.contract.creation.GenerationTask;
+import cn.tolim.pudans.contract.creation.Template;
 import cn.tolim.pudans.contract.creation.GenerationTaskNote;
 import cn.tolim.pudans.contract.creation.VoiceProfile;
 import cn.tolim.pudans.contract.creation.dto.GenerationTaskResultView;
@@ -42,11 +44,13 @@ import cn.tolim.pudans.core.user.Accounts;
 import cn.tolim.pudans.extension.contract.ListResult;
 import cn.tolim.pudans.extension.contract.Metadata;
 import cn.tolim.pudans.infra.exception.ApiException;
+import cn.tolim.pudans.infra.properties.CreationProperties;
 import cn.tolim.pudans.infra.r2dbc.agent.AgentRunRepository;
 import cn.tolim.pudans.infra.r2dbc.agent.AgentSessionEntity;
 import cn.tolim.pudans.infra.r2dbc.agent.AgentSessionRepository;
 import cn.tolim.pudans.infra.r2dbc.creation.AssetRepository;
 import cn.tolim.pudans.infra.r2dbc.creation.GenerationTaskStore;
+import cn.tolim.pudans.infra.r2dbc.creation.TemplateRepository;
 import cn.tolim.pudans.infra.utils.RequestIdentity;
 import java.math.BigDecimal;
 import java.time.Clock;
@@ -119,6 +123,9 @@ class GenerationTasksTest {
     GenerationSensitivePromptGuard sensitivePromptGuard;
 
     @Mock
+    TemplateRepository templateRepository;
+
+    @Mock
     FileRecords fileRecords;
 
     @Mock
@@ -148,10 +155,16 @@ class GenerationTasksTest {
     @Mock
     PermissionDirectory permissions;
 
+    @Mock
+    AiTaskRetryQueue retryQueue;
+
+    private CreationProperties properties;
+
     private GenerationTasks tasks;
 
     @BeforeEach
     void setUp() {
+        properties = new CreationProperties();
         tasks = new GenerationTasks(
                 store,
                 queue,
@@ -161,6 +174,7 @@ class GenerationTasksTest {
                 events,
                 cancellations,
                 sensitivePromptGuard,
+                templateRepository,
                 fileRecords,
                 pricing,
                 quotas,
@@ -170,7 +184,9 @@ class GenerationTasksTest {
                 audit,
                 agentSessions,
                 agentRuns,
-                permissions);
+                permissions,
+                properties,
+                retryQueue);
         tasks.setClock(Clock.fixed(NOW, ZoneOffset.UTC));
         lenient().when(capabilities.isEnabled(anyString())).thenReturn(Mono.just(true));
         lenient()
@@ -178,6 +194,8 @@ class GenerationTasksTest {
                 .thenReturn(Mono.just(false));
         lenient().when(store.listAttempts(any())).thenReturn(Flux.empty());
         lenient().when(store.listAttempts(any())).thenReturn(Flux.empty());
+        lenient().when(store.countActiveByOwner(anyString(), anyString())).thenReturn(Mono.just(0L));
+        lenient().when(retryQueue.schedule(any(), any())).thenReturn(Mono.empty());
         lenient().when(accounts.getUser(anyString())).thenReturn(Mono.empty());
         lenient()
                 .when(permissions.catalog())
@@ -243,6 +261,23 @@ class GenerationTasksTest {
                             assertThat(api.getCode()).isEqualTo("generation-idempotency-key-conflict");
                         }))
                 .verify();
+    }
+
+    @Test
+    void rejectsAStartWhenTheOwnerAlreadyHasTheMaximumActiveTasks() {
+        properties.setMaxActiveTasksPerUser(1);
+        when(store.findByIdempotencyKey(anyString())).thenReturn(Mono.empty());
+        when(store.countActiveByOwner("alice", "workspace-a")).thenReturn(Mono.just(1L));
+
+        StepVerifier.create(tasks.start(ALICE, request(), "request-1"))
+                .expectErrorSatisfies(error -> assertThat(error)
+                        .isInstanceOfSatisfying(ApiException.class, api -> {
+                            assertThat(api.getStatusCode().value()).isEqualTo(429);
+                            assertThat(api.getCode()).isEqualTo("generation-user-active-limit");
+                        }))
+                .verify();
+
+        verifyNoInteractions(catalogs, quotas, queue);
     }
 
     @Test
@@ -315,7 +350,7 @@ class GenerationTasksTest {
                 .verify();
 
         verifyNoInteractions(quotas, gateways, gateway, pricing, events);
-        verify(store, never()).insertIfAbsent(any());
+        verify(store, never()).insertIfAbsent(any(), anyInt());
     }
 
     @Test
@@ -347,7 +382,7 @@ class GenerationTasksTest {
                 .verify();
 
         verifyNoInteractions(gateways, gateway, pricing, quotas, events);
-        verify(store, never()).insertIfAbsent(any());
+        verify(store, never()).insertIfAbsent(any(), anyInt());
         verify(queue, never()).enqueue(any(), anyString());
     }
 
@@ -370,7 +405,7 @@ class GenerationTasksTest {
                         }))
                 .verify();
 
-        verify(store, never()).insertIfAbsent(any());
+        verify(store, never()).insertIfAbsent(any(), anyInt());
     }
 
     @Test
@@ -392,7 +427,7 @@ class GenerationTasksTest {
                 .verify();
 
         verifyNoInteractions(gateways, gateway, pricing, quotas);
-        verify(store, never()).insertIfAbsent(any());
+        verify(store, never()).insertIfAbsent(any(), anyInt());
         verify(queue, never()).enqueue(any(), anyString());
     }
 
@@ -432,7 +467,7 @@ class GenerationTasksTest {
                 .verify();
 
         verifyNoInteractions(gateways, gateway, pricing, quotas);
-        verify(store, never()).insertIfAbsent(any());
+        verify(store, never()).insertIfAbsent(any(), anyInt());
         verify(queue, never()).enqueue(any(), anyString());
     }
 
@@ -464,7 +499,7 @@ class GenerationTasksTest {
                 .verify();
 
         verifyNoInteractions(gateways, gateway, pricing, quotas);
-        verify(store, never()).insertIfAbsent(any());
+        verify(store, never()).insertIfAbsent(any(), anyInt());
         verify(queue, never()).enqueue(any(), anyString());
     }
 
@@ -493,7 +528,7 @@ class GenerationTasksTest {
         }
 
         verifyNoInteractions(catalog, gateways, pricing, quotas);
-        verify(store, never()).insertIfAbsent(any());
+        verify(store, never()).insertIfAbsent(any(), anyInt());
         verify(queue, never()).enqueue(any(), anyString());
     }
 
@@ -532,7 +567,7 @@ class GenerationTasksTest {
                 .verify();
 
         verifyNoInteractions(gateways, pricing, quotas);
-        verify(store, never()).insertIfAbsent(any());
+        verify(store, never()).insertIfAbsent(any(), anyInt());
         verify(queue, never()).enqueue(any(), anyString());
     }
 
@@ -567,7 +602,7 @@ class GenerationTasksTest {
                 .verify();
 
         verifyNoInteractions(gateways, pricing, quotas);
-        verify(store, never()).insertIfAbsent(any());
+        verify(store, never()).insertIfAbsent(any(), anyInt());
         verify(queue, never()).enqueue(any(), anyString());
     }
 
@@ -663,7 +698,7 @@ class GenerationTasksTest {
                 .verify();
 
         verifyNoInteractions(assets, gateways, pricing, quotas);
-        verify(store, never()).insertIfAbsent(any());
+        verify(store, never()).insertIfAbsent(any(), anyInt());
         verify(queue, never()).enqueue(any(), anyString());
     }
 
@@ -753,6 +788,115 @@ class GenerationTasksTest {
                 .verify();
 
         verify(store, never()).retry(any(), anyBoolean(), any(), any(), any());
+    }
+
+    @Test
+    void refusesToRetryATerminalProviderFailure() {
+        var failed = withFailure(
+                task(
+                        UUID.randomUUID(),
+                        "alice",
+                        "workspace-a",
+                        GenerationTask.Status.FAILED,
+                        false,
+                        null),
+                ProviderFailureClassifier.INVALID_REQUEST_CODE);
+        when(store.findById(failed.id())).thenReturn(Mono.just(failed));
+        when(store.listAttempts(failed.id()))
+                .thenReturn(Flux.just(failedAttempt(
+                        failed.id(), ProviderFailureClassifier.INVALID_REQUEST_CODE)));
+
+        StepVerifier.create(tasks.retry(ALICE, failed.id()))
+                .expectErrorSatisfies(error -> assertThat(error)
+                        .isInstanceOfSatisfying(ApiException.class, api -> {
+                            assertThat(api.getStatusCode().value()).isEqualTo(409);
+                            assertThat(api.getCode()).isEqualTo("generation-task-not-retryable");
+                        }))
+                .verify();
+
+        verify(store, never()).retry(any(), anyBoolean(), any(), any(), any());
+        verifyNoInteractions(pricing, quotas);
+    }
+
+    @Test
+    void fallsBackToImmediateQueueWhenDelayedRetrySchedulingFails() {
+        var taskId = UUID.randomUUID();
+        var attemptId = UUID.randomUUID();
+        var queued = task(
+                taskId,
+                "alice",
+                "workspace-a",
+                GenerationTask.Status.RETRY_QUEUED,
+                false,
+                null);
+        when(store.retryAfterFailure(
+                        eq(taskId),
+                        eq(attemptId),
+                        anyCollection(),
+                        eq(ProviderFailureClassifier.TIMEOUT_CODE),
+                        eq(ProviderFailureClassifier.TIMEOUT_MESSAGE),
+                        eq(false),
+                        eq(false),
+                        isNull(),
+                        eq(NOW)))
+                .thenReturn(Mono.just(queued));
+        when(retryQueue.schedule(eq(taskId), any(Instant.class)))
+                .thenReturn(Mono.error(new IllegalStateException("redis unavailable")));
+        when(queue.enqueue(taskId, "retry-fallback")).thenReturn(Mono.just("3-0"));
+
+        StepVerifier.create(tasks.scheduleRetry(
+                        taskId,
+                        attemptId,
+                        1,
+                        ProviderFailureClassifier.TIMEOUT_CODE,
+                        ProviderFailureClassifier.TIMEOUT_MESSAGE,
+                        false,
+                        false,
+                        null,
+                        null))
+                .expectNext(queued)
+                .verifyComplete();
+
+        verify(queue).enqueue(taskId, "retry-fallback");
+    }
+
+    @Test
+    void fallsBackToImmediateQueueWhenPollSchedulingFails() {
+        var taskId = UUID.randomUUID();
+        when(retryQueue.schedule(eq(taskId), any(Instant.class)))
+                .thenReturn(Mono.error(new IllegalStateException("redis unavailable")));
+        when(queue.enqueue(taskId, "poll-fallback")).thenReturn(Mono.just("4-0"));
+
+        StepVerifier.create(tasks.schedulePoll(taskId, NOW.plusSeconds(7)))
+                .verifyComplete();
+
+        verify(queue).enqueue(taskId, "poll-fallback");
+    }
+
+    @Test
+    void rejectsARetryWhenTheOwnerAlreadyHasTheMaximumActiveTasks() {
+        properties.setMaxActiveTasksPerUser(1);
+        var failed = task(
+                UUID.randomUUID(),
+                "alice",
+                "workspace-a",
+                GenerationTask.Status.FAILED,
+                false,
+                null);
+        when(store.findById(failed.id())).thenReturn(Mono.just(failed));
+        when(store.countActiveByOwner("alice", "workspace-a")).thenReturn(Mono.just(1L));
+
+        StepVerifier.create(tasks.retry(ALICE, failed.id()))
+                .expectErrorSatisfies(error -> assertThat(error)
+                        .isInstanceOfSatisfying(ApiException.class, api -> {
+                            assertThat(api.getStatusCode().value()).isEqualTo(429);
+                            assertThat(api.getCode()).isEqualTo("generation-user-active-limit");
+                        }))
+                .verify();
+
+        verifyNoInteractions(catalog, gateways, pricing, quotas);
+        verify(store, never()).retry(any(), anyBoolean(), any(), any(), any());
+        verify(queue, never()).enqueue(any(), anyString());
     }
 
     @Test
@@ -948,6 +1092,7 @@ class GenerationTasksTest {
 
     @Test
     void createsAndQueuesAValidatedTask() {
+        var templateId = UUID.randomUUID();
         var created = task(
                 RESERVATION_TASK_ID,
                 "alice",
@@ -957,6 +1102,8 @@ class GenerationTasksTest {
                 null);
         var normalized = Map.<String, Object>of("ratio", "1:1");
         when(store.findByIdempotencyKey(anyString())).thenReturn(Mono.empty());
+        when(templateRepository.findById(templateId)).thenReturn(Mono.just(template(
+                templateId, "alice", "workspace-a", "published", "public", NOW, "image")));
         when(catalogs.getIfAvailable()).thenReturn(catalog);
         when(catalog.resolve(eq(MODEL_ID), any())).thenReturn(Mono.just(profile()));
         when(catalog.normalize(
@@ -975,13 +1122,13 @@ class GenerationTasksTest {
                 .thenReturn(Mono.just(quote()));
         when(quotas.reserve(eq(ALICE), anyCollection(), any()))
                 .thenReturn(Mono.just(reservation(RESERVATION_ID, RESERVATION_TASK_ID)));
-        when(store.insertIfAbsent(any())).thenReturn(Mono.just(
+        when(store.insertIfAbsent(any(), anyInt())).thenReturn(Mono.just(
                 new GenerationTaskStore.Insertion(created, true)));
         when(events.publish(eq(created), eq(GenerationTaskEvents.TASK_QUEUED), any()))
                 .thenReturn(Mono.empty());
         when(queue.enqueue(created.id(), "created")).thenReturn(Mono.just("1-0"));
 
-        StepVerifier.create(tasks.start(ALICE, request(), "request-1"))
+        StepVerifier.create(tasks.start(ALICE, requestWithTemplate(templateId), "request-1"))
                 .assertNext(result -> {
                     assertThat(result.created()).isTrue();
                     assertThat(result.task().id()).isEqualTo(created.id());
@@ -989,17 +1136,113 @@ class GenerationTasksTest {
                 .verifyComplete();
 
         var inserted = ArgumentCaptor.forClass(GenerationTask.class);
-        verify(store).insertIfAbsent(inserted.capture());
+        verify(store).insertIfAbsent(inserted.capture(), anyInt());
         assertThat(inserted.getValue().ownerId()).isEqualTo("alice");
         assertThat(inserted.getValue().workspaceId()).isEqualTo("workspace-a");
         assertThat(inserted.getValue().idempotencyKey()).isNotEqualTo("request-1");
         assertThat(inserted.getValue().settings()).isEqualTo(normalized);
         assertThat(inserted.getValue().quotaReservationId()).isEqualTo(RESERVATION_ID);
+        assertThat(inserted.getValue().templateId()).isEqualTo(templateId);
         var reservationRequest = ArgumentCaptor.forClass(AiQuotas.ReservationRequest.class);
         verify(quotas).reserve(eq(ALICE), anyCollection(), reservationRequest.capture());
         assertThat(reservationRequest.getValue().taskId()).isEqualTo(inserted.getValue().id());
         assertThat(reservationRequest.getValue().credits()).isEqualByComparingTo("3.5");
         verify(queue).enqueue(created.id(), "created");
+    }
+
+    @Test
+    void rejectsQuoteForAnotherOwnersPrivateTemplate() {
+        var templateId = UUID.randomUUID();
+        when(templateRepository.findById(templateId)).thenReturn(Mono.just(template(
+                templateId, "bob", "workspace-b", "published", "private", null, "image")));
+
+        StepVerifier.create(tasks.quote(ALICE, requestWithTemplate(templateId)))
+                .expectErrorSatisfies(error -> assertThat(error)
+                        .isInstanceOfSatisfying(ApiException.class, api -> {
+                            assertThat(api.getStatusCode().value()).isEqualTo(404);
+                            assertThat(api.getCode()).isEqualTo("template-not-found");
+                        }))
+                .verify();
+
+        verify(catalogs, never()).getIfAvailable();
+    }
+
+    @Test
+    void rejectsQuoteForAnAudioTemplate() {
+        var templateId = UUID.randomUUID();
+        when(templateRepository.findById(templateId)).thenReturn(Mono.just(template(
+                templateId, "alice", "workspace-a", "published", "public", NOW, "audio")));
+
+        StepVerifier.create(tasks.quote(ALICE, requestWithTemplate(templateId)))
+                .expectErrorSatisfies(error -> assertThat(error)
+                        .isInstanceOfSatisfying(ApiException.class, api -> {
+                            assertThat(api.getStatusCode().value()).isEqualTo(400);
+                            assertThat(api.getCode()).isEqualTo("template-media-type-unsupported");
+                        }))
+                .verify();
+
+        verify(catalogs, never()).getIfAvailable();
+    }
+
+    @Test
+    void rejectsQuoteWhenTemplateMediaTypeDoesNotMatchRequest() {
+        var templateId = UUID.randomUUID();
+        when(templateRepository.findById(templateId)).thenReturn(Mono.just(template(
+                templateId, "alice", "workspace-a", "published", "public", NOW, "video", "text")));
+
+        StepVerifier.create(tasks.quote(ALICE, requestWithTemplate(templateId)))
+                .expectErrorSatisfies(error -> assertThat(error)
+                        .isInstanceOfSatisfying(ApiException.class, api -> {
+                            assertThat(api.getStatusCode().value()).isEqualTo(400);
+                            assertThat(api.getCode()).isEqualTo("template-media-type-mismatch");
+                        }))
+                .verify();
+
+        verify(catalogs, never()).getIfAvailable();
+    }
+
+    @Test
+    void rejectsQuoteWhenTemplateOperationDoesNotMatchRequest() {
+        var templateId = UUID.randomUUID();
+        when(templateRepository.findById(templateId)).thenReturn(Mono.just(template(
+                templateId, "alice", "workspace-a", "published", "public", NOW, "video", "reference")));
+
+        StepVerifier.create(tasks.quote(ALICE, requestWithTemplate(templateId, "video", "text", List.of())))
+                .expectErrorSatisfies(error -> assertThat(error)
+                        .isInstanceOfSatisfying(ApiException.class, api -> {
+                            assertThat(api.getStatusCode().value()).isEqualTo(400);
+                            assertThat(api.getCode()).isEqualTo("template-operation-mismatch");
+                        }))
+                .verify();
+
+        verify(catalogs, never()).getIfAvailable();
+    }
+
+    @Test
+    void quotesImageTemplateWhenOperationFollowsAttachedInput() {
+        var templateId = UUID.randomUUID();
+        var normalized = Map.<String, Object>of("ratio", "1:1");
+        when(templateRepository.findById(templateId)).thenReturn(Mono.just(template(
+                templateId, "alice", "workspace-a", "published", "public", NOW, "image", "edit")));
+        when(catalogs.getIfAvailable()).thenReturn(catalog);
+        when(catalog.resolve(eq(MODEL_ID), any())).thenReturn(Mono.just(profile()));
+        when(catalog.normalize(any(), eq(GenerationTask.MediaType.IMAGE), any()))
+                .thenReturn(normalized);
+        when(catalog.validate(
+                        any(),
+                        eq(GenerationTask.MediaType.IMAGE),
+                        eq(GenerationTask.Operation.TEXT),
+                        eq("prompt"),
+                        eq(normalized),
+                        anyList()))
+                .thenReturn(Mono.empty());
+        when(gateways.find("provider-a")).thenReturn(Optional.of(gateway));
+        when(pricing.quoteMedia(eq(MODEL_ID), any(), eq(NOW)))
+                .thenReturn(Mono.just(quote()));
+
+        StepVerifier.create(tasks.quote(ALICE, requestWithTemplate(templateId)))
+                .expectNextCount(1)
+                .verifyComplete();
     }
 
     @Test
@@ -1034,7 +1277,7 @@ class GenerationTasksTest {
                 .verify();
 
         verify(quotas, never()).reserve(any(), anyCollection(), any());
-        verify(store, never()).insertIfAbsent(any());
+        verify(store, never()).insertIfAbsent(any(), anyInt());
         verify(queue, never()).enqueue(any(), anyString());
         verifyNoInteractions(events);
     }
@@ -1069,7 +1312,7 @@ class GenerationTasksTest {
                 .thenReturn(Mono.just(quote()));
         when(quotas.reserve(eq(ALICE), anyCollection(), any()))
                 .thenReturn(Mono.just(reservation(RESERVATION_ID, RESERVATION_TASK_ID)));
-        when(store.insertIfAbsent(any())).thenReturn(Mono.just(
+        when(store.insertIfAbsent(any(), anyInt())).thenReturn(Mono.just(
                 new GenerationTaskStore.Insertion(created, true)));
         when(events.publish(eq(created), eq(GenerationTaskEvents.TASK_QUEUED), any()))
                 .thenReturn(Mono.empty());
@@ -1156,7 +1399,7 @@ class GenerationTasksTest {
         when(store.findByIdempotencyKey(anyString())).thenReturn(Mono.empty());
         when(quotas.reserve(eq(ALICE), anyCollection(), any()))
                 .thenReturn(Mono.just(reservation(RESERVATION_ID, RESERVATION_TASK_ID)));
-        when(store.insertIfAbsent(any())).thenReturn(Mono.just(
+        when(store.insertIfAbsent(any(), anyInt())).thenReturn(Mono.just(
                 new GenerationTaskStore.Insertion(created, true)));
         when(events.publish(eq(created), eq(GenerationTaskEvents.TASK_QUEUED), any()))
                 .thenReturn(Mono.empty());
@@ -1310,7 +1553,7 @@ class GenerationTasksTest {
                 .thenReturn(Mono.just(quote()));
         when(quotas.reserve(eq(ALICE), anyCollection(), any()))
                 .thenReturn(Mono.just(reservation(RESERVATION_ID, RESERVATION_TASK_ID)));
-        when(store.insertIfAbsent(any())).thenReturn(Mono.just(
+        when(store.insertIfAbsent(any(), anyInt())).thenReturn(Mono.just(
                 new GenerationTaskStore.Insertion(created, true)));
         when(events.publish(eq(created), eq(GenerationTaskEvents.TASK_QUEUED), any()))
                 .thenReturn(Mono.empty());
@@ -1333,7 +1576,7 @@ class GenerationTasksTest {
                 .containsEntry("request", BigDecimal.ONE)
                 .containsEntry("video_second", new BigDecimal("4"));
         var inserted = ArgumentCaptor.forClass(GenerationTask.class);
-        verify(store).insertIfAbsent(inserted.capture());
+        verify(store).insertIfAbsent(inserted.capture(), anyInt());
         assertThat(inserted.getValue().settings()).isEqualTo(normalized);
     }
 
@@ -1439,7 +1682,7 @@ class GenerationTasksTest {
                 .thenReturn(Mono.just(quote()));
         when(quotas.reserve(eq(ALICE), anyCollection(), any()))
                 .thenReturn(Mono.just(reservation(RESERVATION_ID, RESERVATION_TASK_ID)));
-        when(store.insertIfAbsent(any())).thenReturn(Mono.just(
+        when(store.insertIfAbsent(any(), anyInt())).thenReturn(Mono.just(
                 new GenerationTaskStore.Insertion(created, true)));
         when(events.publish(eq(created), eq(GenerationTaskEvents.TASK_QUEUED), any()))
                 .thenReturn(Mono.empty());
@@ -1456,7 +1699,7 @@ class GenerationTasksTest {
                 .containsEntry("request", BigDecimal.ONE)
                 .containsEntry("video_second", new BigDecimal("4"));
         var inserted = ArgumentCaptor.forClass(GenerationTask.class);
-        verify(store).insertIfAbsent(inserted.capture());
+        verify(store).insertIfAbsent(inserted.capture(), anyInt());
         assertThat(inserted.getValue().settings()).isEqualTo(normalized);
     }
 
@@ -1534,7 +1777,7 @@ class GenerationTasksTest {
                 .containsEntry("request", BigDecimal.ONE)
                 .containsEntry("tts_character", new BigDecimal("10"));
         var inserted = ArgumentCaptor.forClass(GenerationTask.class);
-        verify(store).insertIfAbsent(inserted.capture());
+        verify(store).insertIfAbsent(inserted.capture(), anyInt());
         assertThat(inserted.getValue().settings()).isEqualTo(normalized);
     }
 
@@ -1570,7 +1813,7 @@ class GenerationTasksTest {
                 .thenReturn(Mono.just(quote()));
         when(quotas.reserve(eq(ALICE), anyCollection(), any()))
                 .thenReturn(Mono.just(reservation(RESERVATION_ID, RESERVATION_TASK_ID)));
-        when(store.insertIfAbsent(any())).thenReturn(Mono.just(
+        when(store.insertIfAbsent(any(), anyInt())).thenReturn(Mono.just(
                 new GenerationTaskStore.Insertion(created, true)));
         when(events.publish(eq(created), eq(GenerationTaskEvents.TASK_QUEUED), any()))
                 .thenReturn(Mono.empty());
@@ -1661,7 +1904,7 @@ class GenerationTasksTest {
                 .thenReturn(Mono.just(quote()));
         when(quotas.reserve(eq(ALICE), anyCollection(), any()))
                 .thenReturn(Mono.just(reservation(RESERVATION_ID, RESERVATION_TASK_ID)));
-        when(store.insertIfAbsent(any())).thenReturn(Mono.just(
+        when(store.insertIfAbsent(any(), anyInt())).thenReturn(Mono.just(
                 new GenerationTaskStore.Insertion(created, true)));
         when(events.publish(eq(created), eq(GenerationTaskEvents.TASK_QUEUED), any()))
                 .thenReturn(Mono.empty());
@@ -1679,7 +1922,7 @@ class GenerationTasksTest {
                 .containsEntry("audio_second", new BigDecimal("6"))
                 .doesNotContainKey("tts_character");
         var inserted = ArgumentCaptor.forClass(GenerationTask.class);
-        verify(store).insertIfAbsent(inserted.capture());
+        verify(store).insertIfAbsent(inserted.capture(), anyInt());
         assertThat(inserted.getValue().settings()).isEqualTo(normalized);
     }
 
@@ -1778,7 +2021,7 @@ class GenerationTasksTest {
                 .verify();
 
         verifyNoInteractions(pricing, quotas);
-        verify(store, never()).insertIfAbsent(any());
+        verify(store, never()).insertIfAbsent(any(), anyInt());
     }
 
     @Test
@@ -1809,7 +2052,7 @@ class GenerationTasksTest {
         }
 
         verifyNoInteractions(pricing, quotas);
-        verify(store, never()).insertIfAbsent(any());
+        verify(store, never()).insertIfAbsent(any(), anyInt());
     }
 
     @Test
@@ -1926,7 +2169,7 @@ class GenerationTasksTest {
         when(pricing.quoteMedia(eq(MODEL_ID), any(), eq(NOW))).thenReturn(Mono.just(quote()));
         when(quotas.reserve(eq(ALICE), anyCollection(), any()))
                 .thenReturn(Mono.just(reservation(RESERVATION_ID, created.id())));
-        when(store.insertIfAbsent(any()))
+        when(store.insertIfAbsent(any(), anyInt()))
                 .thenAnswer(invocation -> Mono.just(new GenerationTaskStore.Insertion(
                         invocation.getArgument(0, GenerationTask.class), true)));
         when(events.publish(any(), eq(GenerationTaskEvents.TASK_QUEUED), any()))
@@ -1941,7 +2184,7 @@ class GenerationTasksTest {
                 .assertNext(result -> assertThat(result.created()).isTrue())
                 .verifyComplete();
 
-        verify(store).insertIfAbsent(inserted.capture());
+        verify(store).insertIfAbsent(inserted.capture(), anyInt());
         assertThat(inserted.getValue().settings())
                 .containsEntry("language", "ja")
                 .containsEntry("instruction", "用温柔的语气朗读");
@@ -2031,7 +2274,7 @@ class GenerationTasksTest {
                 .verify();
 
         verifyNoInteractions(gateways, gateway, pricing, quotas);
-        verify(store, never()).insertIfAbsent(any());
+        verify(store, never()).insertIfAbsent(any(), anyInt());
         verify(queue, never()).enqueue(any(), anyString());
     }
 
@@ -2158,7 +2401,7 @@ class GenerationTasksTest {
                 .verify();
 
         verifyNoInteractions(gateways, gateway, pricing, quotas);
-        verify(store, never()).insertIfAbsent(any());
+        verify(store, never()).insertIfAbsent(any(), anyInt());
         verify(queue, never()).enqueue(any(), anyString());
     }
 
@@ -2190,7 +2433,7 @@ class GenerationTasksTest {
                 .verify();
 
         verifyNoInteractions(gateways, gateway, pricing, quotas);
-        verify(store, never()).insertIfAbsent(any());
+        verify(store, never()).insertIfAbsent(any(), anyInt());
         verify(queue, never()).enqueue(any(), anyString());
     }
 
@@ -2223,7 +2466,7 @@ class GenerationTasksTest {
                 .verify();
 
         verifyNoInteractions(gateways, gateway, pricing, quotas);
-        verify(store, never()).insertIfAbsent(any());
+        verify(store, never()).insertIfAbsent(any(), anyInt());
         verify(queue, never()).enqueue(any(), anyString());
     }
 
@@ -2318,7 +2561,7 @@ class GenerationTasksTest {
                 .verify();
 
         verifyNoInteractions(quotas);
-        verify(store, never()).insertIfAbsent(any());
+        verify(store, never()).insertIfAbsent(any(), anyInt());
         verify(queue, never()).enqueue(any(), anyString());
         verifyNoInteractions(gateway);
     }
@@ -2349,7 +2592,7 @@ class GenerationTasksTest {
                         }))
                 .verify();
 
-        verify(store, never()).insertIfAbsent(any());
+        verify(store, never()).insertIfAbsent(any(), anyInt());
         verify(queue, never()).enqueue(any(), anyString());
         verifyNoInteractions(gateway);
     }
@@ -2368,7 +2611,7 @@ class GenerationTasksTest {
                 .thenReturn(Mono.just(quote()));
         when(quotas.reserve(eq(ALICE), anyCollection(), any()))
                 .thenReturn(Mono.just(reservation(RESERVATION_ID, RESERVATION_TASK_ID)));
-        when(store.insertIfAbsent(any()))
+        when(store.insertIfAbsent(any(), anyInt()))
                 .thenReturn(Mono.error(new IllegalStateException("insert unavailable")));
         when(quotas.release(RESERVATION_ID))
                 .thenReturn(Mono.just(reservation(RESERVATION_ID, RESERVATION_TASK_ID)));
@@ -2405,7 +2648,7 @@ class GenerationTasksTest {
                 .thenReturn(Mono.just(quote()));
         when(quotas.reserve(eq(ALICE), anyCollection(), any()))
                 .thenReturn(Mono.just(reservation(RESERVATION_ID, RESERVATION_TASK_ID)));
-        when(store.insertIfAbsent(any())).thenReturn(Mono.just(
+        when(store.insertIfAbsent(any(), anyInt())).thenReturn(Mono.just(
                 new GenerationTaskStore.Insertion(existing, false)));
         when(quotas.release(RESERVATION_ID))
                 .thenReturn(Mono.just(reservation(RESERVATION_ID, RESERVATION_TASK_ID)));
@@ -2445,7 +2688,7 @@ class GenerationTasksTest {
                 .thenReturn(Mono.just(quote()));
         when(quotas.reserve(eq(ALICE), anyCollection(), any()))
                 .thenReturn(Mono.just(reservation(RESERVATION_ID, RESERVATION_TASK_ID)));
-        when(store.insertIfAbsent(any())).thenReturn(Mono.just(
+        when(store.insertIfAbsent(any(), anyInt())).thenReturn(Mono.just(
                 new GenerationTaskStore.Insertion(existing, false)));
         when(quotas.release(RESERVATION_ID)).thenReturn(Mono.error(releaseError));
 
@@ -2484,7 +2727,7 @@ class GenerationTasksTest {
                 .thenReturn(Mono.just(quote()));
         when(quotas.reserve(eq(ALICE), anyCollection(), any()))
                 .thenReturn(Mono.just(reservation(RESERVATION_ID, RESERVATION_TASK_ID)));
-        when(store.insertIfAbsent(any())).thenReturn(Mono.just(
+        when(store.insertIfAbsent(any(), anyInt())).thenReturn(Mono.just(
                 new GenerationTaskStore.Insertion(created, true)));
         when(events.publish(eq(created), eq(GenerationTaskEvents.TASK_QUEUED), any()))
                 .thenReturn(Mono.empty());
@@ -4241,7 +4484,7 @@ class GenerationTasksTest {
                 .thenReturn(Mono.just(quote()));
         when(quotas.reserve(eq(ALICE), anyCollection(), any()))
                 .thenReturn(Mono.just(reservation(RESERVATION_ID, created.id())));
-        when(store.insertIfAbsent(any())).thenReturn(Mono.just(
+        when(store.insertIfAbsent(any(), anyInt())).thenReturn(Mono.just(
                 new GenerationTaskStore.Insertion(created, true)));
         when(events.publish(eq(created), eq(GenerationTaskEvents.TASK_QUEUED), any()))
                 .thenReturn(Mono.empty());
@@ -4265,6 +4508,71 @@ class GenerationTasksTest {
 
     private static GenerationTaskStartRequest request() {
         return request(null);
+    }
+
+    private static GenerationTaskStartRequest requestWithTemplate(UUID templateId) {
+        return requestWithTemplate(templateId, "image", "text", List.of());
+    }
+
+    private static GenerationTaskStartRequest requestWithTemplate(
+            UUID templateId, String mediaType, String operation, List<String> inputAssetIds) {
+        return new GenerationTaskStartRequest(
+                mediaType,
+                operation,
+                MODEL_ID,
+                "prompt",
+                Map.of("ratio", "1:1"),
+                inputAssetIds,
+                null,
+                null,
+                null,
+                null,
+                null,
+                templateId);
+    }
+
+    private static Template template(
+            UUID id,
+            String ownerId,
+            String workspaceId,
+            String status,
+            String visibility,
+            Instant publishedAt,
+            String mediaType) {
+        return template(id, ownerId, workspaceId, status, visibility, publishedAt, mediaType, null);
+    }
+
+    private static Template template(
+            UUID id,
+            String ownerId,
+            String workspaceId,
+            String status,
+            String visibility,
+            Instant publishedAt,
+            String mediaType,
+            String operation) {
+        return new Template(
+                id,
+                ownerId,
+                workspaceId,
+                "template-" + id,
+                "Template",
+                "description",
+                mediaType,
+                operation,
+                null,
+                null,
+                "prompt",
+                Map.of(),
+                Map.of(),
+                null,
+                List.of(),
+                Map.of(),
+                status,
+                visibility,
+                publishedAt,
+                NOW,
+                NOW);
     }
 
     private static GenerationTaskStartRequest request(

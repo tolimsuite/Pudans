@@ -2,13 +2,12 @@ import { useMemo } from "react";
 
 import {
     type AiCreationCatalog,
-    type AiCreationMediaMode,
     type GenerationTaskResultView,
     type GenerationTaskStatusView,
     type GenerationTaskSummary,
     axiosInstance,
 } from "@pudans-dev/api-client";
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { type QueryClient, useInfiniteQuery, useQuery } from "@tanstack/react-query";
 
 import { csrfHeaders } from "@/modules/_auth/composables/_auth-login";
 import { CREATION_CATALOG_QUERY_KEY } from "@/modules/_workspace/_console/modules/dans/composables/_query-keys";
@@ -21,23 +20,16 @@ import { GENERATION_TASKS_QUERY_ROOT, useGenerationTaskEvents } from "./_generat
 
 const API_ROOT = "/apis/api.pudans.tolim.cn/v1alpha1";
 const CREATION_UPLOAD_MODULE = "creation";
-const SUPPORTED_OPERATIONS = new Set([
-    "text",
-    "reference",
-    "frame",
-    "edit",
-    "motion",
-    "continue",
-    "upscale",
-    "watermark",
-    "lip_sync",
-    "sound_effect",
-    "depth_map",
-    "speech",
-]);
-
 export { CREATION_CATALOG_QUERY_KEY };
 export const CREATION_TASKS_QUERY_KEY = GENERATION_TASKS_QUERY_ROOT;
+export const CREATION_GENERATION_STATUS_QUERY_ROOT = ["index", "creation", "generation-status"] as const;
+export const CREATION_GENERATION_RESULT_QUERY_ROOT = ["index", "creation", "generation-result"] as const;
+
+export function invalidateGenerationTaskQueries(queryClient: QueryClient): void {
+    void queryClient.invalidateQueries({ queryKey: CREATION_TASKS_QUERY_KEY });
+    void queryClient.invalidateQueries({ queryKey: CREATION_GENERATION_STATUS_QUERY_ROOT });
+    void queryClient.invalidateQueries({ queryKey: CREATION_GENERATION_RESULT_QUERY_ROOT });
+}
 
 export function isActiveGenerationTask(task: GenerationTaskSummary): boolean {
     return isActiveGenerationTaskStatus(task.status);
@@ -137,6 +129,7 @@ export type CreationGenerationRequest = {
     prompt: string;
     sessionId?: string;
     settings: Record<string, unknown>;
+    templateId?: string;
 };
 // 服务端一次返回全部创作模式，前端不再按 12 个 operation 发请求。
 export async function getCreationCatalog(): Promise<AiCreationCatalog> {
@@ -234,6 +227,16 @@ export async function retryGenerationTask(taskId: string): Promise<GenerationTas
     ).data;
 }
 
+export async function cancelGenerationTask(taskId: string): Promise<GenerationTaskSummary> {
+    return (
+        await axiosInstance.post<GenerationTaskSummary>(
+            `${API_ROOT}/generationtasks/${encodeURIComponent(taskId)}/cancel`,
+            undefined,
+            { headers: csrfHeaders() },
+        )
+    ).data;
+}
+
 export type PublishGeneratedWorkInput = {
     generationTaskId: string;
     resultAssetId: string;
@@ -241,6 +244,7 @@ export type PublishGeneratedWorkInput = {
     description?: string;
     categoryKey?: string;
     tags?: string[];
+    templateId?: string;
 };
 
 export type PublishedGeneratedWork = { id: string };
@@ -251,41 +255,6 @@ export async function selfPublishGeneratedWork(input: PublishGeneratedWorkInput)
     });
 
     return response.data;
-}
-
-export function resolveCreationOperation(
-    mode: AiCreationMediaMode | undefined,
-    toolMode: string,
-    hasInput: boolean,
-    modelSupportedModes?: readonly string[],
-): string | null {
-    if (!mode) {
-        return null;
-    }
-    const supported = new Set((mode.operations ?? []).flatMap((item) => (item.key ? [item.key] : [])));
-
-    if (mode.id === "audio") {
-        if (toolMode !== "default" || hasInput) {
-            return null;
-        }
-        if (modelSupportedModes?.length && !modelSupportedModes.includes("speech")) {
-            return null;
-        }
-
-        return supported.size === 0 || supported.has("speech") ? "speech" : null;
-    }
-    if (toolMode !== "default" && !SUPPORTED_OPERATIONS.has(toolMode)) {
-        return null;
-    }
-
-    const defaultOperation = mode.id === "image" ? (hasInput ? "edit" : "text") : hasInput ? "reference" : "text";
-    const textWithInput = toolMode === "text" && hasInput;
-    const operation = toolMode === "default" || textWithInput ? defaultOperation : toolMode;
-    if (modelSupportedModes?.length && !modelSupportedModes.includes(operation)) {
-        return null;
-    }
-
-    return supported.size === 0 || supported.has(operation) ? operation : null;
 }
 
 export function creationSettings(input: CreationSettingValues): Record<string, unknown> {
@@ -379,6 +348,7 @@ export async function startCreationGeneration(request: CreationGenerationRequest
             prompt: request.prompt,
             sessionId: request.sessionId,
             settings: request.settings,
+            templateId: request.templateId,
         },
         {
             headers: {

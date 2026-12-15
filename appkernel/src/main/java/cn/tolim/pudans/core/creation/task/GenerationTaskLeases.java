@@ -20,6 +20,8 @@ public class GenerationTaskLeases {
 
     private static final Duration DEFAULT_HEARTBEAT_INTERVAL = Duration.ofSeconds(30);
 
+    private static final Duration DEFAULT_RECOVERY_TTL = Duration.ofMinutes(2);
+
     private final ReactiveRedisTokenLease leases;
 
     private final ReactiveStringRedisTemplate redisTemplate;
@@ -70,8 +72,9 @@ public class GenerationTaskLeases {
 
     // 在任务执行期间按固定间隔续租，令牌丢失时停止。
     public Flux<Boolean> heartbeats(TokenLease lease, String workerId) {
-        return Flux.interval(heartbeatInterval)
-                .concatMap(ignored -> heartbeat(lease, workerId))
+        return Flux.concat(
+                        Mono.defer(() -> heartbeat(lease, workerId)),
+                        Flux.interval(heartbeatInterval).concatMap(ignored -> heartbeat(lease, workerId)))
                 .takeWhile(Boolean::booleanValue);
     }
 
@@ -86,6 +89,20 @@ public class GenerationTaskLeases {
 
     public Mono<Boolean> alive(UUID taskId) {
         return redisTemplate.hasKey(GenerationTaskKeys.heartbeat(taskId));
+    }
+
+    // 无心跳时先占恢复标记，避免重复入队。
+    public Mono<Boolean> claimRecovery(UUID taskId) {
+        return alive(taskId).flatMap(alive -> Boolean.TRUE.equals(alive)
+                ? Mono.just(false)
+                : redisTemplate
+                        .opsForValue()
+                        .setIfAbsent(GenerationTaskKeys.recovery(taskId), "recovery", DEFAULT_RECOVERY_TTL)
+                        .defaultIfEmpty(false));
+    }
+
+    public Mono<Void> releaseRecovery(UUID taskId) {
+        return redisTemplate.delete(GenerationTaskKeys.recovery(taskId)).then();
     }
 
     private static UUID taskId(TokenLease lease) {
