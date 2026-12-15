@@ -10,11 +10,13 @@ import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import cn.tolim.pudans.contract.creation.Asset;
 import cn.tolim.pudans.contract.creation.CreationValues;
 import cn.tolim.pudans.contract.creation.GenerationTask;
+import cn.tolim.pudans.contract.creation.Template;
 import cn.tolim.pudans.contract.creation.Work;
 import cn.tolim.pudans.contract.user.User;
 import cn.tolim.pudans.contract.creation.dto.ExploreItem;
@@ -30,6 +32,7 @@ import cn.tolim.pudans.infra.r2dbc.creation.AssetRepository;
 import cn.tolim.pudans.infra.r2dbc.creation.AssetRepository.ExploreRow;
 import cn.tolim.pudans.infra.r2dbc.creation.CreationCursor;
 import cn.tolim.pudans.infra.r2dbc.creation.InteractionRepository;
+import cn.tolim.pudans.infra.r2dbc.creation.TemplateRepository;
 import cn.tolim.pudans.infra.r2dbc.creation.WorkRepository;
 import cn.tolim.pudans.infra.utils.RequestIdentity;
 import java.time.Clock;
@@ -81,6 +84,9 @@ class WorksTest {
     GenerationTasks generationTasks;
 
     @Mock
+    TemplateRepository templateRepository;
+
+    @Mock
     Assets assetArchive;
 
     @Mock
@@ -103,6 +109,7 @@ class WorksTest {
                 categories,
                 accounts,
                 generationTasks,
+                templateRepository,
                 assetArchive,
                 downloadUrls,
                 viewCounters,
@@ -2169,9 +2176,13 @@ class WorksTest {
     void selfPublishCreatesAPublicWorkFromASucceededGeneration() {
         var taskId = UUID.randomUUID();
         var assetId = UUID.randomUUID();
-        var task = generationTask(taskId, assetId, GenerationTask.Status.SUCCEEDED, " 根据提示词生成 ");
+        var templateId = UUID.randomUUID();
+        var task = generationTask(
+                taskId, assetId, GenerationTask.Status.SUCCEEDED, " 根据提示词生成 ", templateId);
         var asset = generatedAsset(assetId, taskId, "结果图");
         when(generationTasks.requireOwned(ALICE, taskId)).thenReturn(Mono.just(task));
+        when(templateRepository.findById(templateId)).thenReturn(Mono.just(template(
+                templateId, "alice", "workspace-a", "published", "public", NOW, "image")));
         when(assetArchive.require(ALICE, assetId)).thenReturn(Mono.just(asset));
         when(works.findByPrimaryAssetId(assetId, "alice", "workspace-a")).thenReturn(Mono.empty());
         when(works.insert(any())).thenAnswer(invocation -> Mono.just(invocation.getArgument(0)));
@@ -2185,7 +2196,8 @@ class WorksTest {
                                 " 我的海报 ",
                                 " 描述 ",
                                 " image-design ",
-                                List.of(" 海报 ", "海报", "设计"))))
+                                List.of(" 海报 ", "海报", "设计"),
+                                templateId)))
                 .assertNext(work -> {
                     assertThat(work.status()).isEqualTo(CreationValues.CONTENT_STATUS_PUBLISHED);
                     assertThat(work.visibility()).isEqualTo(CreationValues.VISIBILITY_PUBLIC);
@@ -2193,6 +2205,7 @@ class WorksTest {
                     assertThat(work.coverAssetId()).isEqualTo(assetId);
                     assertThat(work.primaryAssetId()).isEqualTo(assetId);
                     assertThat(work.categoryKey()).isEqualTo("image-design");
+                    assertThat(work.templateId()).isEqualTo(templateId);
                     assertThat(work.title()).isEqualTo("我的海报");
                     assertThat(work.description()).isEqualTo("描述");
                     assertThat(work.tags()).containsExactly("海报", "设计");
@@ -2202,6 +2215,143 @@ class WorksTest {
                             .containsEntry("modelId", task.modelId().toString());
                 })
                 .verifyComplete();
+    }
+
+    @Test
+    void selfPublishRejectsAnotherOwnersPrivateTemplate() {
+        var taskId = UUID.randomUUID();
+        var assetId = UUID.randomUUID();
+        var templateId = UUID.randomUUID();
+        when(generationTasks.requireOwned(ALICE, taskId))
+                .thenReturn(Mono.just(generationTask(
+                        taskId, assetId, GenerationTask.Status.SUCCEEDED, "prompt")));
+        when(templateRepository.findById(templateId)).thenReturn(Mono.just(template(
+                templateId, "bob", "workspace-b", "published", "private", null, "image")));
+
+        StepVerifier.create(service.selfPublish(
+                        ALICE,
+                        new WorkPublishRequest(
+                                taskId, assetId, "title", null, null, null, templateId)))
+                .expectErrorSatisfies(error -> assertThat(error)
+                        .isInstanceOfSatisfying(ApiException.class, api -> {
+                            assertThat(api.getStatusCode().value()).isEqualTo(404);
+                            assertThat(api.getCode()).isEqualTo("template-not-found");
+                        }))
+                .verify();
+
+        verify(assetArchive, never()).require(any(), any());
+        verify(works, never()).insert(any());
+    }
+
+    @Test
+    void selfPublishRejectsAudioTemplateAttribution() {
+        var taskId = UUID.randomUUID();
+        var assetId = UUID.randomUUID();
+        var templateId = UUID.randomUUID();
+        when(generationTasks.requireOwned(ALICE, taskId))
+                .thenReturn(Mono.just(generationTask(
+                        taskId, assetId, GenerationTask.Status.SUCCEEDED, "prompt")));
+        when(templateRepository.findById(templateId)).thenReturn(Mono.just(template(
+                templateId, "alice", "workspace-a", "published", "public", NOW, "audio")));
+
+        StepVerifier.create(service.selfPublish(
+                        ALICE,
+                        new WorkPublishRequest(
+                                taskId, assetId, "title", null, null, null, templateId)))
+                .expectErrorSatisfies(error -> assertThat(error)
+                        .isInstanceOfSatisfying(ApiException.class, api -> {
+                            assertThat(api.getStatusCode().value()).isEqualTo(400);
+                            assertThat(api.getCode()).isEqualTo("template-media-type-unsupported");
+                        }))
+                .verify();
+
+        verify(works, never()).insert(any());
+    }
+
+    @Test
+    void selfPublishRejectsTemplateWhoseMediaTypeDiffersFromTask() {
+        var taskId = UUID.randomUUID();
+        var assetId = UUID.randomUUID();
+        var templateId = UUID.randomUUID();
+        when(generationTasks.requireOwned(ALICE, taskId))
+                .thenReturn(Mono.just(generationTask(
+                        taskId, assetId, GenerationTask.Status.SUCCEEDED, "prompt")));
+        when(templateRepository.findById(templateId)).thenReturn(Mono.just(template(
+                templateId, "alice", "workspace-a", "published", "public", NOW, "video")));
+
+        StepVerifier.create(service.selfPublish(
+                        ALICE,
+                        new WorkPublishRequest(
+                                taskId, assetId, "title", null, null, null, templateId)))
+                .expectErrorSatisfies(error -> assertThat(error)
+                        .isInstanceOfSatisfying(ApiException.class, api -> {
+                            assertThat(api.getStatusCode().value()).isEqualTo(400);
+                            assertThat(api.getCode()).isEqualTo("template-media-type-mismatch");
+                        }))
+                .verify();
+
+        verify(works, never()).insert(any());
+        verify(assetArchive, never()).require(any(), any());
+    }
+
+    @Test
+    void selfPublishRejectsTemplateWhoseOperationDiffersFromTask() {
+        var taskId = UUID.randomUUID();
+        var assetId = UUID.randomUUID();
+        var templateId = UUID.randomUUID();
+        when(generationTasks.requireOwned(ALICE, taskId))
+                .thenReturn(Mono.just(generationTask(
+                        taskId,
+                        assetId,
+                        GenerationTask.Status.SUCCEEDED,
+                        "prompt",
+                        null,
+                        GenerationTask.MediaType.VIDEO,
+                        GenerationTask.Operation.TEXT)));
+        when(templateRepository.findById(templateId)).thenReturn(Mono.just(template(
+                templateId, "alice", "workspace-a", "published", "public", NOW, "video", "reference")));
+
+        StepVerifier.create(service.selfPublish(
+                        ALICE,
+                        new WorkPublishRequest(
+                                taskId, assetId, "title", null, null, null, templateId)))
+                .expectErrorSatisfies(error -> assertThat(error)
+                        .isInstanceOfSatisfying(ApiException.class, api -> {
+                            assertThat(api.getStatusCode().value()).isEqualTo(400);
+                            assertThat(api.getCode()).isEqualTo("template-operation-mismatch");
+                        }))
+                .verify();
+
+        verify(works, never()).insert(any());
+    }
+
+    @Test
+    void selfPublishRejectsConflictingTemplateAttributionFromTheTask() {
+        var taskId = UUID.randomUUID();
+        var assetId = UUID.randomUUID();
+        var taskTemplateId = UUID.randomUUID();
+        var requestTemplateId = UUID.randomUUID();
+        when(generationTasks.requireOwned(ALICE, taskId))
+                .thenReturn(Mono.just(generationTask(
+                        taskId,
+                        assetId,
+                        GenerationTask.Status.SUCCEEDED,
+                        "prompt",
+                        taskTemplateId)));
+
+        StepVerifier.create(service.selfPublish(
+                        ALICE,
+                        new WorkPublishRequest(
+                                taskId, assetId, "title", null, null, null, requestTemplateId)))
+                .expectErrorSatisfies(error -> assertThat(error)
+                        .isInstanceOfSatisfying(ApiException.class, api -> {
+                            assertThat(api.getStatusCode().value()).isEqualTo(409);
+                            assertThat(api.getCode()).isEqualTo("work-template-attribution-conflict");
+                        }))
+                .verify();
+
+        verifyNoInteractions(templateRepository);
+        verify(works, never()).insert(any());
     }
 
     @Test
@@ -2453,7 +2603,7 @@ class WorksTest {
                 NOW.minusSeconds(10),
                 0,
                 0);
-        when(works.ownedPublishedFeed("alice", "workspace-a", null, 2))
+        when(works.ownedPublishedFeed("alice", "workspace-a", null, null, 2))
                 .thenReturn(Mono.just(List.of(newest, older)));
 
         StepVerifier.create(service.ownedPublishedFeed(ALICE, null, 1))
@@ -2520,6 +2670,29 @@ class WorksTest {
 
     private static GenerationTask generationTask(
             UUID id, UUID resultAssetId, GenerationTask.Status status, String prompt) {
+        return generationTask(id, resultAssetId, status, prompt, null);
+    }
+
+    private static GenerationTask generationTask(
+            UUID id, UUID resultAssetId, GenerationTask.Status status, String prompt, UUID templateId) {
+        return generationTask(
+                id,
+                resultAssetId,
+                status,
+                prompt,
+                templateId,
+                GenerationTask.MediaType.IMAGE,
+                GenerationTask.Operation.TEXT);
+    }
+
+    private static GenerationTask generationTask(
+            UUID id,
+            UUID resultAssetId,
+            GenerationTask.Status status,
+            String prompt,
+            UUID templateId,
+            GenerationTask.MediaType mediaType,
+            GenerationTask.Operation operation) {
         return new GenerationTask(
                 id,
                 "alice",
@@ -2528,8 +2701,9 @@ class WorksTest {
                 null,
                 null,
                 null,
-                GenerationTask.MediaType.IMAGE,
-                GenerationTask.Operation.TEXT,
+                templateId,
+                mediaType,
+                operation,
                 UUID.randomUUID(),
                 prompt,
                 Map.of(),
@@ -2543,6 +2717,50 @@ class WorksTest {
                 null,
                 "idempotency",
                 NOW,
+                NOW,
+                NOW);
+    }
+
+    private static Template template(
+            UUID id,
+            String ownerId,
+            String workspaceId,
+            String status,
+            String visibility,
+            Instant publishedAt,
+            String mediaType) {
+        return template(id, ownerId, workspaceId, status, visibility, publishedAt, mediaType, null);
+    }
+
+    private static Template template(
+            UUID id,
+            String ownerId,
+            String workspaceId,
+            String status,
+            String visibility,
+            Instant publishedAt,
+            String mediaType,
+            String operation) {
+        return new Template(
+                id,
+                ownerId,
+                workspaceId,
+                "template-" + id,
+                "Template",
+                "description",
+                mediaType,
+                operation,
+                null,
+                null,
+                "prompt",
+                Map.of(),
+                Map.of(),
+                null,
+                List.of(),
+                Map.of(),
+                status,
+                visibility,
+                publishedAt,
                 NOW,
                 NOW);
     }

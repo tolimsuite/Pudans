@@ -8,6 +8,8 @@ const MEDIA_KINDS = new Set(["image", "video", "audio"]);
 
 export const DOWNLOAD_URL_STALE_TIME = 4 * 60 * 1000;
 
+export const WORK_VIEW_QUERY_KEY = (name: string) => ["index", "work", "view", name] as const;
+
 export type WorkRecord = {
     activityId?: string | null;
     categoryKey?: string | null;
@@ -93,9 +95,9 @@ export async function getWorkView(name: string): Promise<WorkDetail> {
     return response.data;
 }
 
-export async function listMyPublishedWorks(limit = 100, cursor?: string | null): Promise<WorkPage> {
+export async function listMyPublishedWorks(limit = 100, cursor?: string | null, q?: string): Promise<WorkPage> {
     const response = await axiosInstance.get<WorkPage>(`${API_ROOT}/works/-/mine`, {
-        params: { cursor: cursor ?? undefined, limit },
+        params: { cursor: cursor ?? undefined, limit, q: q?.trim() || undefined },
     });
 
     return { ...response.data, items: response.data.items ?? [] };

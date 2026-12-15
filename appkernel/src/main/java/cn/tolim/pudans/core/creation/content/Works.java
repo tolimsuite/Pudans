@@ -26,6 +26,7 @@ import cn.tolim.pudans.infra.r2dbc.creation.AssetRepository;
 import cn.tolim.pudans.infra.r2dbc.creation.AssetRepository.ExploreRow;
 import cn.tolim.pudans.infra.r2dbc.creation.CreationCursor;
 import cn.tolim.pudans.infra.r2dbc.creation.InteractionRepository;
+import cn.tolim.pudans.infra.r2dbc.creation.TemplateRepository;
 import cn.tolim.pudans.infra.r2dbc.creation.WorkRepository;
 import cn.tolim.pudans.infra.utils.RequestIdentity;
 import java.math.BigDecimal;
@@ -114,6 +115,8 @@ public class Works {
     private final Accounts accounts;
 
     private final GenerationTasks generationTasks;
+
+    private final TemplateRepository templateRepository;
 
     private final Assets assetArchive;
 
@@ -232,6 +235,11 @@ public class Works {
     // 投稿候选只返回当前用户在本空间内已发布的公开作品。
     public Mono<WorkPage> ownedPublishedFeed(
             RequestIdentity identity, String cursor, Integer requestedLimit) {
+        return ownedPublishedFeed(identity, null, cursor, requestedLimit);
+    }
+
+    public Mono<WorkPage> ownedPublishedFeed(
+            RequestIdentity identity, String q, String cursor, Integer requestedLimit) {
         if (identity == null) {
             return Mono.error(new ApiException(
                     HttpStatus.UNAUTHORIZED,
@@ -242,7 +250,7 @@ public class Works {
         var position = CreationCursor.decode(cursor, "works-cursor-invalid");
         return works
                 .ownedPublishedFeed(
-                        identity.ownerId(), identity.workspaceId(), position, limit + 1)
+                        identity.ownerId(), identity.workspaceId(), q, position, limit + 1)
                 .map(fetched -> page(fetched, limit, Work::publishedAt, OWNED_PUBLISHED_EMPTY_STATE));
     }
 
@@ -432,36 +440,100 @@ public class Works {
                 : categories.validate(categoryKey);
         return validation
                 .then(Mono.defer(() -> generationTasks.requireOwned(identity, request.generationTaskId())))
-                .flatMap(task -> GeneratedResultGuard.require(
-                                assetArchive, identity, task, request.resultAssetId(), RESULT_MESSAGES)
-                        .flatMap(asset -> works
-                                .findByPrimaryAssetId(
-                                        request.resultAssetId(),
-                                        identity.ownerId(),
-                                        identity.workspaceId())
-                                .flatMap(this::publishExisting)
-                                .switchIfEmpty(Mono.defer(
-                                        () -> works.insert(newPublishedWork(
-                                                identity, request, task, asset, categoryKey))))));
+                .flatMap(task -> {
+                    if (request.templateId() != null
+                            && task.templateId() != null
+                            && !request.templateId().equals(task.templateId())) {
+                        return Mono.error(reviewConflict(
+                                "work-template-attribution-conflict",
+                                "作品模板归因与生成任务使用的模板不一致。"));
+                    }
+                    var templateId = request.templateId() == null ? task.templateId() : request.templateId();
+                    return requireVisibleTemplate(identity, templateId, task)
+                            .then(Mono.defer(() -> GeneratedResultGuard.require(
+                                            assetArchive, identity, task, request.resultAssetId(), RESULT_MESSAGES)
+                                    .flatMap(asset -> works
+                                            .findByPrimaryAssetId(
+                                                    request.resultAssetId(),
+                                                    identity.ownerId(),
+                                                    identity.workspaceId())
+                                            .flatMap(existing -> publishExisting(existing, templateId))
+                                            .switchIfEmpty(Mono.defer(() -> works.insert(newPublishedWork(
+                                                    identity, request, task, asset, categoryKey, templateId)))))));
+                });
+    }
+
+    // 作品发布沿用任务归因，并对客户端补充的模板标识做可见性与一致性校验。
+    private Mono<Void> requireVisibleTemplate(RequestIdentity identity, UUID templateId, GenerationTask task) {
+        if (templateId == null) {
+            return Mono.empty();
+        }
+        return templateRepository
+                .findById(templateId)
+                .flatMap(template -> {
+                    if ("audio".equals(template.mediaType())) {
+                        return Mono.error(new ApiException(
+                                HttpStatus.BAD_REQUEST,
+                                "template-media-type-unsupported",
+                                "音频模板暂不支持用于作品归因。"));
+                    }
+                    if (!ContentVisibility.templateVisibleTo(template, identity)) {
+                        return Mono.error(new ApiException(
+                                HttpStatus.NOT_FOUND,
+                                "template-not-found",
+                                "模板不存在或当前身份不可使用。"));
+                    }
+                    if (!TemplateAttribution.mediaMatches(template, task.mediaType().getCode())) {
+                        return Mono.error(new ApiException(
+                                HttpStatus.BAD_REQUEST,
+                                "template-media-type-mismatch",
+                                "模板媒体类型与当前生成不一致。"));
+                    }
+                    var hasInputs = !task.inputAssetIds().isEmpty();
+                    if (!TemplateAttribution.operationMatches(template, task.operation().getCode(), hasInputs)) {
+                        return Mono.error(new ApiException(
+                                HttpStatus.BAD_REQUEST,
+                                "template-operation-mismatch",
+                                "模板生成模式与当前生成不一致。"));
+                    }
+                    return Mono.just(template);
+                })
+                .switchIfEmpty(Mono.error(new ApiException(
+                        HttpStatus.NOT_FOUND,
+                        "template-not-found",
+                        "模板不存在或当前身份不可使用。")))
+                .then();
     }
 
     // 已发布作品直接返回，草稿与审核通过作品转为公开上架。
-    private Mono<Work> publishExisting(Work existing) {
-        if (ContentVisibility.isPublicPublished(
-                existing.status(), existing.visibility(), existing.publishedAt())) {
-            return Mono.just(existing);
+    private Mono<Work> publishExisting(Work existing, UUID templateId) {
+        if (templateId != null
+                && existing.templateId() != null
+                && !templateId.equals(existing.templateId())) {
+            return Mono.error(reviewConflict("work-template-conflict", "该作品已关联其他模板。"));
         }
-        if (CreationValues.CONTENT_STATUS_DRAFT.equals(existing.status())
-                || CreationValues.CONTENT_STATUS_APPROVED.equals(existing.status())) {
-            var now = now();
-            return works.updateStatus(
-                    existing.id(),
-                    CreationValues.CONTENT_STATUS_PUBLISHED,
-                    CreationValues.VISIBILITY_PUBLIC,
-                    now,
-                    now);
-        }
-        return Mono.error(reviewConflict("work-publish-conflict", "该作品当前状态不能发布到探索。"));
+        var attributed = templateId != null && existing.templateId() == null
+                ? works.updateTemplate(existing.id(), templateId, now())
+                        .switchIfEmpty(Mono.error(reviewConflict(
+                                "work-template-conflict", "作品模板归因已被其他操作修改。")))
+                : Mono.just(existing);
+        return attributed.flatMap(current -> {
+            if (ContentVisibility.isPublicPublished(
+                    current.status(), current.visibility(), current.publishedAt())) {
+                return Mono.just(current);
+            }
+            if (CreationValues.CONTENT_STATUS_DRAFT.equals(current.status())
+                    || CreationValues.CONTENT_STATUS_APPROVED.equals(current.status())) {
+                var now = now();
+                return works.updateStatus(
+                        current.id(),
+                        CreationValues.CONTENT_STATUS_PUBLISHED,
+                        CreationValues.VISIBILITY_PUBLIC,
+                        now,
+                        now);
+            }
+            return Mono.error(reviewConflict("work-publish-conflict", "该作品当前状态不能发布到探索。"));
+        });
     }
 
     // 新作品以结果资产同时作为封面与主资产，并记录来源生成信息。
@@ -470,7 +542,8 @@ public class Works {
             WorkPublishRequest request,
             GenerationTask task,
             Asset asset,
-            String categoryKey) {
+            String categoryKey,
+            UUID templateId) {
         var now = now();
         var metadata = new LinkedHashMap<String, Object>();
         metadata.put("generationTaskId", task.id().toString());
@@ -485,7 +558,7 @@ public class Works {
                 categoryKey,
                 request.resultAssetId(),
                 request.resultAssetId(),
-                null,
+                templateId,
                 null,
                 null,
                 ContentText.normalizedTags(request.tags()),

@@ -35,6 +35,54 @@ export const CREATE_MEDIA_FILTERS = [
 
 export type CreateMediaFilter = (typeof CREATE_MEDIA_FILTERS)[number]["key"];
 
+const SUPPORTED_OPERATIONS = new Set([
+    "text",
+    "reference",
+    "frame",
+    "edit",
+    "motion",
+    "continue",
+    "upscale",
+    "watermark",
+    "lip_sync",
+    "sound_effect",
+    "depth_map",
+    "speech",
+]);
+
+export function visibleCreateMediaFilters(
+    mediaModes: readonly string[],
+): readonly (typeof CREATE_MEDIA_FILTERS)[number][] {
+    const available = new Set(mediaModes);
+
+    return CREATE_MEDIA_FILTERS.filter((filter) => filter.key === "ALL" || available.has(filter.key.toLowerCase()));
+}
+
+export function resolveCreationOperation(
+    mediaMode: "audio" | "image" | "video",
+    toolMode: string,
+    hasInput: boolean,
+    modelSupportedModes?: readonly string[],
+): string | null {
+    const supported = new Set(modelSupportedModes ?? []);
+
+    if (supported.size === 0) {
+        return null;
+    }
+    if (mediaMode === "audio") {
+        return toolMode === "default" && !hasInput && supported.has("speech") ? "speech" : null;
+    }
+    if (toolMode !== "default" && !SUPPORTED_OPERATIONS.has(toolMode)) {
+        return null;
+    }
+
+    const defaultOperation = mediaMode === "image" ? (hasInput ? "edit" : "text") : hasInput ? "reference" : "text";
+    const textWithInput = toolMode === "text" && hasInput;
+    const operation = toolMode === "default" || textWithInput ? defaultOperation : toolMode;
+
+    return supported.has(operation) ? operation : null;
+}
+
 export function isCreateSection(value: string): value is CreateSection {
     return CREATE_SECTION_VALUES.includes(value);
 }

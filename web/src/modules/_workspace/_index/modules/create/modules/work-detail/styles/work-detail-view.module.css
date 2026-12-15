@@ -462,6 +462,10 @@
     color: inherit;
 }
 
+.reactionDanger {
+    color: var(--td-error-color);
+}
+
 .reactionDanger:hover {
     border-color: var(--td-error-color);
     color: var(--td-error-color);

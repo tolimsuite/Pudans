@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 
 import Image from "next/image";
 
@@ -35,6 +35,9 @@ import { ExploreWaveform } from "./explore-waveform";
 export type ExploreCardStatus = "cancelled" | "completed" | "failed" | "generating" | "queued";
 
 type ExploreCardProps = {
+    canceling?: boolean;
+    cancellable?: boolean;
+    coverOverlay?: ReactNode;
     coverAspectRatio?: string;
     errorMessage?: string;
     favoriteCount?: number | null;
@@ -44,6 +47,7 @@ type ExploreCardProps = {
     liked?: boolean;
     liking?: boolean;
     onFavorite?: () => void;
+    onCancel?: () => void;
     onDismiss?: () => void;
     onLike?: () => void;
     onOpen?: (item: ExploreItem, trigger: HTMLButtonElement) => void;
@@ -84,6 +88,9 @@ const COVER_CLASSES: Record<ExploreCardStatus, string> = {
 const VIDEO_COVER_SEEK_SECONDS = 0.1;
 
 export function ExploreCard({
+    canceling = false,
+    cancellable = false,
+    coverOverlay,
     coverAspectRatio,
     errorMessage,
     favoriteCount,
@@ -92,6 +99,7 @@ export function ExploreCard({
     item,
     liked = false,
     liking = false,
+    onCancel,
     onDismiss,
     onFavorite,
     onLike,
@@ -264,6 +272,7 @@ export function ExploreCard({
                         <span>任务已取消</span>
                     </span>
                 ) : null}
+                {coverOverlay}
             </div>
             <div className={styles.cardBody}>
                 <div className={styles.cardHeading}>
@@ -338,8 +347,23 @@ export function ExploreCard({
                         </span>
                     ) : null}
                 </span>
-                {onRetry || onRecreate || onDismiss ? (
+                {onRetry || onRecreate || onDismiss || (cancellable && onCancel) ? (
                     <span className={styles.cardRetryRow}>
+                        {cancellable && onCancel ? (
+                            <Button
+                                disabled={canceling}
+                                loading={canceling}
+                                onClick={(event) => {
+                                    event.stopPropagation();
+                                    onCancel();
+                                }}
+                                size="small"
+                                theme="danger"
+                                variant="outline"
+                            >
+                                取消生成
+                            </Button>
+                        ) : null}
                         {onRecreate ? (
                             <Button onClick={onRecreate} size="small" theme="primary" variant="outline">
                                 {recreateLabel ?? "重新创建"}
