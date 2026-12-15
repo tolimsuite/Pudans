@@ -22,6 +22,7 @@ import cn.tolim.pudans.contract.creation.dto.WorkPage;
 import cn.tolim.pudans.core.creation.archive.Assets;
 import cn.tolim.pudans.core.storage.StorageTransfer;
 import cn.tolim.pudans.core.storage.download.DownloadUrl;
+import cn.tolim.pudans.core.user.Accounts;
 import cn.tolim.pudans.infra.exception.ApiException;
 import cn.tolim.pudans.infra.r2dbc.creation.ActivityRepository;
 import cn.tolim.pudans.infra.r2dbc.creation.ActivitySubmissionRepository;
@@ -73,6 +74,9 @@ class ActivitiesTest {
     @Mock
     StorageTransfer storageTransfer;
 
+    @Mock
+    Accounts accounts;
+
     private Activities service;
 
     @BeforeEach
@@ -85,7 +89,8 @@ class ActivitiesTest {
                 assets,
                 templates,
                 assetRepository,
-                storageTransfer);
+                storageTransfer,
+                accounts);
         service.setClock(Clock.fixed(NOW, ZoneOffset.UTC));
     }
 
@@ -333,7 +338,7 @@ class ActivitiesTest {
         var draft = activity(activityId, "bob", "draft", "private");
         var approved = activity(activityId, "bob", "approved", "private");
         when(activities.findById(activityId)).thenReturn(Mono.just(draft));
-        when(activities.updateStatus(activityId, "approved", "private", NOW))
+        when(activities.updateStatus(activityId, "draft", "approved", "private", NOW))
                 .thenReturn(Mono.just(approved));
 
         StepVerifier.create(service.approve(activityId))
@@ -390,6 +395,27 @@ class ActivitiesTest {
     }
 
     @Test
+    void ownerCanReadSubmissionHistoryAfterTheActivityIsArchived() {
+        var activityId = UUID.randomUUID();
+        var submission = submission(activityId, CreationValues.SUBMISSION_STATUS_REJECTED);
+        when(activities.findById(activityId))
+                .thenReturn(Mono.just(activity(activityId, "alice", "archived", "private", false)));
+        when(submissions.listMine(activityId, "alice", "workspace-a"))
+                .thenReturn(Mono.just(List.of(submission)));
+        when(works.findById(submission.workId())).thenReturn(Mono.just(work(
+                submission.workId(), "alice", "workspace-a")));
+        when(accounts.getUser("alice")).thenReturn(Mono.empty());
+
+        StepVerifier.create(service.mine(ALICE, activityId))
+                .assertNext(page -> {
+                    assertThat(page.items()).hasSize(1);
+                    assertThat(page.items().getFirst().id()).isEqualTo(submission.id());
+                    assertThat(page.items().getFirst().workTitle()).isEqualTo("title");
+                })
+                .verifyComplete();
+    }
+
+    @Test
     void submissionStatusComesFromTheRealSubmittedState() {
         var activityId = UUID.randomUUID();
         var workId = UUID.randomUUID();
@@ -409,6 +435,28 @@ class ActivitiesTest {
                     assertThat(submission.ownerId()).isEqualTo("alice");
                     assertThat(submission.status()).isEqualTo(CreationValues.SUBMISSION_STATUS_SUBMITTED);
                     assertThat(submission.submittedAt()).isEqualTo(NOW);
+                })
+                .verifyComplete();
+    }
+
+    @Test
+    void submissionQueueEnrichesWorksWithTitleStatusCoverAndOwner() {
+        var activityId = UUID.randomUUID();
+        var submission = submission(activityId, CreationValues.SUBMISSION_STATUS_SUBMITTED);
+        var work = work(submission.workId(), "alice", "workspace-a");
+        when(activities.findById(activityId))
+                .thenReturn(Mono.just(activity(activityId, "bob", "published", "public")));
+        when(submissions.listAll(activityId, null, null, null, 21))
+                .thenReturn(Mono.just(List.of(submission)));
+        when(works.findById(submission.workId())).thenReturn(Mono.just(work));
+        when(accounts.getUser("alice")).thenReturn(Mono.empty());
+
+        StepVerifier.create(service.submissions(activityId, null, null, null, null))
+                .assertNext(page -> {
+                    assertThat(page.items()).hasSize(1);
+                    assertThat(page.items().getFirst().workTitle()).isEqualTo(work.title());
+                    assertThat(page.items().getFirst().workStatus()).isEqualTo(work.status());
+                    assertThat(page.items().getFirst().ownerDisplayName()).isEqualTo("alice");
                 })
                 .verifyComplete();
     }
@@ -537,7 +585,8 @@ class ActivitiesTest {
                 UUID.randomUUID(),
                 true,
                 NOW.plusSeconds(3600),
-                NOW.plusSeconds(7200));
+                NOW.plusSeconds(7200),
+                "一等奖：限定周边");
         when(categories.validate("image-design")).thenReturn(Mono.empty());
         when(assets.require(ALICE, request.coverAssetId())).thenReturn(Mono.just(asset(request.coverAssetId())));
         when(templates.view(ALICE, request.templateId())).thenReturn(Mono.just(template(request.templateId())));
@@ -554,8 +603,20 @@ class ActivitiesTest {
                     assertThat(activity.status()).isEqualTo(CreationValues.CONTENT_STATUS_DRAFT);
                     assertThat(activity.visibility()).isEqualTo(CreationValues.VISIBILITY_PRIVATE);
                     assertThat(activity.official()).isTrue();
+                    assertThat(activity.prizes()).isEqualTo("一等奖：限定周边");
                     assertThat(activity.createdAt()).isEqualTo(NOW);
                 })
+                .verifyComplete();
+    }
+
+    @Test
+    void defaultsPlatformActivityCreationToOfficialWhenTheFlagIsMissing() {
+        var request = new ActivityUpsertRequest(
+                "平台活动", null, null, null, null, null, null, null, null);
+        when(activities.insert(any())).thenAnswer(invocation -> Mono.just(invocation.getArgument(0)));
+
+        StepVerifier.create(service.create(ALICE, request))
+                .assertNext(activity -> assertThat(activity.official()).isTrue())
                 .verifyComplete();
     }
 
@@ -612,6 +673,95 @@ class ActivitiesTest {
     }
 
     @Test
+    void rejectsUpdatingAnotherOwnersDraftActivityWithoutPlatformPermission() {
+        var activityId = UUID.randomUUID();
+        when(activities.findById(activityId))
+                .thenReturn(Mono.just(activity(activityId, "bob", "draft", "private", false)));
+
+        StepVerifier.create(service.update(ALICE, activityId, activityRequest()))
+                .expectErrorSatisfies(error -> assertThat(error)
+                        .isInstanceOfSatisfying(ApiException.class, api -> {
+                            assertThat(api.getStatusCode().value()).isEqualTo(404);
+                            assertThat(api.getCode()).isEqualTo("activity-not-found");
+                        }))
+                .verify();
+
+        verify(activities, never()).updateContent(any(Activity.class), any());
+    }
+
+    @Test
+    void allowsPlatformAdminUpdatingAnotherOwnersDraftActivity() {
+        var activityId = UUID.randomUUID();
+        var draft = activity(activityId, "bob", "draft", "private", false);
+        when(activities.findById(activityId)).thenReturn(Mono.just(draft));
+        when(activities.updateContent(any(Activity.class), eq(NOW)))
+                .thenAnswer(invocation -> Mono.just(invocation.getArgument(0)));
+
+        StepVerifier.create(service.update(ALICE, activityId, activityRequest(), true))
+                .assertNext(activity -> assertThat(activity.title()).isEqualTo("更新活动"))
+                .verifyComplete();
+    }
+
+    @Test
+    void allowsPlatformAdminCreatingAnActivityWithAPlatformCoverAsset() {
+        var coverAssetId = UUID.randomUUID();
+        var request = new ActivityUpsertRequest(
+                "平台活动", null, null, null, coverAssetId, null, true, null, null);
+        when(assets.requireAny(coverAssetId)).thenReturn(Mono.just(asset(coverAssetId)));
+        when(activities.insert(any())).thenAnswer(invocation -> Mono.just(invocation.getArgument(0)));
+
+        StepVerifier.create(service.create(ALICE, request, true))
+                .assertNext(activity -> {
+                    assertThat(activity.coverAssetId()).isEqualTo(coverAssetId);
+                    assertThat(activity.official()).isTrue();
+                })
+                .verifyComplete();
+
+        verify(assets, never()).require(any(), any());
+    }
+
+    @Test
+    void rejectsPlatformCoverAssetOwnedByAnotherUser() {
+        var coverAssetId = UUID.randomUUID();
+        var request = new ActivityUpsertRequest(
+                "平台活动", null, null, null, coverAssetId, null, true, null, null);
+        var otherOwnerAsset = new Asset(
+                coverAssetId,
+                "bob",
+                "workspace-b",
+                "image",
+                "creation",
+                "file-1",
+                null,
+                null,
+                "result",
+                null,
+                null,
+                Map.of(),
+                "image/png",
+                42L,
+                null,
+                null,
+                null,
+                List.of(),
+                Map.of(),
+                CreationValues.ASSET_STATUS_ACTIVE,
+                NOW,
+                NOW);
+        when(assets.requireAny(coverAssetId)).thenReturn(Mono.just(otherOwnerAsset));
+
+        StepVerifier.create(service.create(ALICE, request, true))
+                .expectErrorSatisfies(error -> assertThat(error)
+                        .isInstanceOfSatisfying(ApiException.class, api -> {
+                            assertThat(api.getStatusCode().value()).isEqualTo(400);
+                            assertThat(api.getCode()).isEqualTo("activity-cover-owner-invalid");
+                        }))
+                .verify();
+
+        verify(activities, never()).insert(any(Activity.class));
+    }
+
+    @Test
     void blocksApprovingAnArchivedActivity() {
         var activityId = UUID.randomUUID();
         when(activities.findById(activityId))
@@ -645,6 +795,8 @@ class ActivitiesTest {
     void rejectsAnActivityCoverAssetThatIsNotOwnedByTheCurrentIdentity() {
         var activityId = UUID.randomUUID();
         var coverAssetId = UUID.randomUUID();
+        when(activities.findById(activityId))
+                .thenReturn(Mono.just(activity(activityId, "alice", "draft", "private", false)));
         when(assets.require(ALICE, coverAssetId))
                 .thenReturn(Mono.error(new ApiException(
                         HttpStatus.NOT_FOUND, "asset-not-found", "资产不存在。")));
@@ -839,7 +991,7 @@ class ActivitiesTest {
         var draft = activity(activityId, "bob", "draft", "private");
         var archived = activity(activityId, "bob", "archived", "private");
         when(activities.findById(activityId)).thenReturn(Mono.just(draft));
-        when(activities.updateStatus(activityId, "archived", "private", NOW))
+        when(activities.updateStatus(activityId, "draft", "archived", "private", NOW))
                 .thenReturn(Mono.just(archived));
 
         StepVerifier.create(service.archive(activityId))
@@ -854,6 +1006,8 @@ class ActivitiesTest {
         when(activities.findById(activityId))
                 .thenReturn(Mono.just(activity(activityId, "bob", "published", "public")));
         when(submissions.findById(activityId, submission.id())).thenReturn(Mono.just(submission));
+        when(works.findById(submission.workId())).thenReturn(Mono.just(work(
+                submission.workId(), "alice", "workspace-a")));
 
         StepVerifier.create(service.reviewSubmission(
                         activityId,
@@ -887,6 +1041,8 @@ class ActivitiesTest {
         when(activities.findById(activityId))
                 .thenReturn(Mono.just(activity(activityId, "bob", "published", "public")));
         when(submissions.findById(activityId, submission.id())).thenReturn(Mono.just(submission));
+        when(works.findById(submission.workId())).thenReturn(Mono.just(work(
+                submission.workId(), "alice", "workspace-a")));
         when(submissions.review(
                         activityId,
                         submission.id(),
@@ -907,6 +1063,36 @@ class ActivitiesTest {
                     assertThat(result.reviewedAt()).isEqualTo(NOW);
                 })
                 .verifyComplete();
+    }
+
+    @Test
+    void rejectsReviewingASubmissionWhoseWorkIsNoLongerPublic() {
+        var activityId = UUID.randomUUID();
+        var submission = submission(activityId, CreationValues.SUBMISSION_STATUS_SUBMITTED);
+        when(activities.findById(activityId))
+                .thenReturn(Mono.just(activity(activityId, "bob", "published", "public")));
+        when(submissions.findById(activityId, submission.id())).thenReturn(Mono.just(submission));
+        when(works.findById(submission.workId())).thenReturn(Mono.just(work(
+                submission.workId(),
+                "alice",
+                "workspace-a",
+                CreationValues.CONTENT_STATUS_PUBLISHED,
+                CreationValues.VISIBILITY_PRIVATE,
+                NOW)));
+
+        StepVerifier.create(service.reviewSubmission(
+                        activityId,
+                        submission.id(),
+                        CreationValues.SUBMISSION_STATUS_APPROVED,
+                        new ActivitySubmissionReviewRequest("通过")))
+                .expectErrorSatisfies(error -> assertThat(error)
+                        .isInstanceOfSatisfying(ApiException.class, api -> {
+                            assertThat(api.getStatusCode().value()).isEqualTo(409);
+                            assertThat(api.getCode()).isEqualTo("activity-submission-work-unavailable");
+                        }))
+                .verify();
+
+        verify(submissions, never()).review(any(), any(), any(), any(), any(), any());
     }
 
     private static Activity activity(UUID id, String owner, String status, String visibility) {

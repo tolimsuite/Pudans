@@ -1,12 +1,12 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useDeferredValue, useMemo, useState } from "react";
 
 import { useSearchParams } from "next/navigation";
 
-import { useInfiniteQuery, useMutation } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { AddIcon, DeleteIcon, EditIcon, FileIcon, MoreIcon, RefreshIcon } from "tdesign-icons-react";
-import { Button, Dropdown, Tabs, Tag } from "tdesign-react";
+import { Alert, Button, Dropdown, Input, Select, Tabs, Tag } from "tdesign-react";
 import type { TableProps } from "tdesign-react";
 
 import { confirmGlobalDialog } from "@/components/ui";
@@ -36,6 +36,7 @@ import { ActivityCreateDialog } from "./components/activity-create-dialog";
 import { ActivitySubmissionDrawer } from "./components/activity-submission-drawer";
 import { TemplateEditDialog } from "./components/template-edit-dialog";
 import { isEditableContentStatus } from "./composables/_content-status";
+import { useExploreCategoryOptions } from "./composables/_explore-categories";
 
 const TABS = [
     { label: "作品", value: "works" },
@@ -44,6 +45,33 @@ const TABS = [
 ] as const;
 
 const CONTENT_PAGE_SIZE = 50;
+
+const CONTENT_PAGE_SIZES = [20, 50, 100] as const;
+
+const TEMPLATE_STATUS_FILTERS = [
+    { label: "全部状态", value: "ALL" },
+    { label: "草稿", value: "draft" },
+    { label: "待审核", value: "submitted" },
+    { label: "审核通过", value: "approved" },
+    { label: "审核拒绝", value: "rejected" },
+    { label: "已上架", value: "published" },
+    { label: "已归档", value: "archived" },
+] as const;
+
+const TEMPLATE_MEDIA_FILTERS = [
+    { label: "全部媒体", value: "ALL" },
+    { label: "图片", value: "IMAGE" },
+    { label: "视频", value: "VIDEO" },
+] as const;
+
+const ACTIVITY_STATUS_FILTERS = [
+    { label: "全部状态", value: "ALL" },
+    { label: "草稿", value: "draft" },
+    { label: "审核通过", value: "approved" },
+    { label: "审核拒绝", value: "rejected" },
+    { label: "已上架", value: "published" },
+    { label: "已归档", value: "archived" },
+] as const;
 
 const CONTENT_STATUS_LABELS: Record<string, string> = {
     approved: "审核通过",
@@ -114,17 +142,29 @@ function contentActions(kind: ContentKind, status?: string): { content: string; 
 // 集中管理平台作品、模板和活动的内容运营。
 export function CreationContentView() {
     const searchParams = useSearchParams();
+    const queryClient = useQueryClient();
     const deepLinkTab = contentTabFromParam(searchParams.get("tab"));
     const deepLinkId = searchParams.get("id") ?? undefined;
     const [tab, setTab] = useState<ContentTab>(deepLinkTab ?? "works");
     const [createOpen, setCreateOpen] = useState(false);
     const [templateCreateOpen, setTemplateCreateOpen] = useState(false);
+    const [templateQuery, setTemplateQuery] = useState("");
+    const [templateStatus, setTemplateStatus] = useState("ALL");
+    const [templateMediaType, setTemplateMediaType] = useState("ALL");
+    const [templatePageSize, setTemplatePageSize] = useState<number>(CONTENT_PAGE_SIZE);
+    const [activityQuery, setActivityQuery] = useState("");
+    const [activityStatus, setActivityStatus] = useState("ALL");
+    const [activityCategory, setActivityCategory] = useState("ALL");
+    const [activityPageSize, setActivityPageSize] = useState<number>(CONTENT_PAGE_SIZE);
     const [editingTemplate, setEditingTemplate] = useState<Template>();
     const [editingActivity, setEditingActivity] = useState<Activity>();
     const [dismissedTemplateId, setDismissedTemplateId] = useState<string>();
     const [dismissedActivityId, setDismissedActivityId] = useState<string>();
     const [selectedActivity, setSelectedActivity] = useState<Activity>();
     const prompt = useMessagePrompt();
+    const deferredTemplateQuery = useDeferredValue(templateQuery.trim());
+    const deferredActivityQuery = useDeferredValue(activityQuery.trim());
+    const activityCategories = useExploreCategoryOptions();
     const sessionQuery = useConsoleSession();
     const { can } = usePermission({ permissions: sessionQuery.data?.uiPermissions }, "creation-content:view");
     const canEditContent = can("creation-content:edit");
@@ -138,15 +178,46 @@ export function CreationContentView() {
     });
     const templatesQuery = useInfiniteQuery({
         initialPageParam: null as string | null,
-        queryFn: ({ pageParam }) => listTemplates(CONTENT_PAGE_SIZE, null, undefined, pageParam),
+        queryFn: ({ pageParam }) =>
+            listTemplates(
+                templatePageSize,
+                null,
+                templateStatus === "ALL" ? undefined : templateStatus,
+                pageParam,
+                deferredTemplateQuery,
+                templateMediaType,
+            ),
         getNextPageParam: (lastPage) => lastPage.nextCursor ?? null,
-        queryKey: ["dans", "creation", "template-feed"],
+        queryKey: [
+            "dans",
+            "creation",
+            "template-feed",
+            deferredTemplateQuery,
+            templateStatus,
+            templateMediaType,
+            templatePageSize,
+        ],
     });
     const activitiesQuery = useInfiniteQuery({
         initialPageParam: null as string | null,
-        queryFn: ({ pageParam }) => listActivities(CONTENT_PAGE_SIZE, pageParam),
+        queryFn: ({ pageParam }) =>
+            listActivities(
+                activityPageSize,
+                pageParam,
+                deferredActivityQuery,
+                activityStatus === "ALL" ? undefined : activityStatus,
+                activityCategory === "ALL" ? undefined : activityCategory,
+            ),
         getNextPageParam: (lastPage) => lastPage.nextCursor ?? null,
-        queryKey: ["dans", "creation", "activity-feed"],
+        queryKey: [
+            "dans",
+            "creation",
+            "activity-feed",
+            deferredActivityQuery,
+            activityStatus,
+            activityCategory,
+            activityPageSize,
+        ],
     });
     const works = useMemo(() => flattenCursorPages(worksQuery.data?.pages ?? []), [worksQuery.data]);
     const templates = useMemo(() => flattenCursorPages(templatesQuery.data?.pages ?? []), [templatesQuery.data]);
@@ -173,6 +244,10 @@ export function CreationContentView() {
         if (deepLinkId && deepLinkTab === "activities") {
             setDismissedActivityId(deepLinkId);
         }
+    };
+    const handleActivitySaved = () => {
+        void activitiesQuery.refetch();
+        void queryClient.invalidateQueries({ queryKey: ["index", "creation", "activities"] });
     };
 
     const activeQuery = tab === "works" ? worksQuery : tab === "templates" ? templatesQuery : activitiesQuery;
@@ -362,6 +437,9 @@ export function CreationContentView() {
                     <span className="line-clamp-2 text-xs text-[var(--td-text-color-secondary)]">
                         {row.description ?? row.id}
                     </span>
+                    <span className="line-clamp-2 text-xs text-[var(--td-text-color-placeholder)]">
+                        奖品：{row.prizes?.trim() || "暂未设置"}
+                    </span>
                 </div>
             ),
             colKey: "title",
@@ -372,6 +450,9 @@ export function CreationContentView() {
                 <div className="flex flex-wrap gap-1">
                     <Tag theme={row.status === "published" ? "success" : "default"} variant="light">
                         {CONTENT_STATUS_LABELS[row.status ?? ""] ?? row.status ?? "未知"}
+                    </Tag>
+                    <Tag theme={row.official ? "primary" : "default"} variant="light">
+                        {row.official ? "官方活动" : "普通活动"}
                     </Tag>
                     <Tag variant="light">
                         {CONTENT_VISIBILITY_LABELS[row.visibility ?? ""] ?? row.visibility ?? "—"}
@@ -483,6 +564,77 @@ export function CreationContentView() {
                     onChange={(value) => setTab(String(value) as ContentTab)}
                     value={tab}
                 />
+                {tab === "templates" ? (
+                    <div className="my-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_150px_150px_140px]">
+                        <Input
+                            clearable
+                            onChange={(value) => setTemplateQuery(String(value))}
+                            placeholder="搜索模板标题、描述或提示词"
+                            value={templateQuery}
+                        />
+                        <Select
+                            onChange={(value) => setTemplateStatus(String(value))}
+                            options={[...TEMPLATE_STATUS_FILTERS]}
+                            value={templateStatus}
+                        />
+                        <Select
+                            onChange={(value) => setTemplateMediaType(String(value))}
+                            options={[...TEMPLATE_MEDIA_FILTERS]}
+                            value={templateMediaType}
+                        />
+                        <Select
+                            onChange={(value) => setTemplatePageSize(Number(value))}
+                            options={CONTENT_PAGE_SIZES.map((size) => ({
+                                label: `每页 ${size} 条`,
+                                value: size,
+                            }))}
+                            value={templatePageSize}
+                        />
+                    </div>
+                ) : null}
+                {tab === "templates" ? (
+                    <Alert
+                        message="这里用于运营调整，采用“审核通过 → 上架”的分步操作；快速审核通过并上架请使用「AI 模板审核」页面。"
+                        theme="info"
+                    />
+                ) : null}
+                {tab === "activities" ? (
+                    <div className="my-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_150px_180px_140px]">
+                        <Input
+                            clearable
+                            onChange={(value) => setActivityQuery(String(value))}
+                            placeholder="搜索活动标题、描述或奖品"
+                            value={activityQuery}
+                        />
+                        <Select
+                            onChange={(value) => setActivityStatus(String(value))}
+                            options={[...ACTIVITY_STATUS_FILTERS]}
+                            value={activityStatus}
+                        />
+                        <Select
+                            filterable
+                            loading={activityCategories.isPending}
+                            onChange={(value) => setActivityCategory(String(value))}
+                            options={[
+                                { label: "全部分类", value: "ALL" },
+                                ...activityCategories.options.map((option) => ({
+                                    label: option.label,
+                                    value: option.value,
+                                })),
+                            ]}
+                            placeholder="活动分类"
+                            value={activityCategory}
+                        />
+                        <Select
+                            onChange={(value) => setActivityPageSize(Number(value))}
+                            options={CONTENT_PAGE_SIZES.map((size) => ({
+                                label: `每页 ${size} 条`,
+                                value: size,
+                            }))}
+                            value={activityPageSize}
+                        />
+                    </div>
+                ) : null}
                 {tab === "works" ? (
                     <ConsoleTable
                         columns={workColumns}
@@ -535,10 +687,7 @@ export function CreationContentView() {
                 ) : null}
             </DansPage>
             {createOpen ? (
-                <ActivityCreateDialog
-                    onClose={() => setCreateOpen(false)}
-                    onSaved={() => void activitiesQuery.refetch()}
-                />
+                <ActivityCreateDialog onClose={() => setCreateOpen(false)} onSaved={handleActivitySaved} />
             ) : null}
             {activeTemplate ? (
                 <TemplateEditDialog
@@ -559,7 +708,7 @@ export function CreationContentView() {
                     activity={activeActivity}
                     key={activeActivity.id}
                     onClose={closeActivityDialog}
-                    onSaved={() => void activitiesQuery.refetch()}
+                    onSaved={handleActivitySaved}
                 />
             ) : null}
             {selectedActivity ? (

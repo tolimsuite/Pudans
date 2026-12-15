@@ -179,6 +179,60 @@
     min-width: 0;
 }
 
+.resultCarouselControls {
+    position: absolute;
+    z-index: 4;
+    right: 10px;
+    bottom: 38px;
+    left: 10px;
+    display: grid;
+    grid-template-columns: 32px minmax(0, 1fr) 32px;
+    align-items: center;
+    gap: 8px;
+    pointer-events: none;
+}
+
+.resultCarouselControl:global(.t-button) {
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    border: 1px solid rgb(255 255 255 / 26%);
+    border-radius: 50%;
+    color: #fff;
+    background: rgb(0 0 0 / 48%);
+    box-shadow: 0 4px 14px rgb(0 0 0 / 18%);
+    pointer-events: auto;
+    backdrop-filter: blur(8px);
+}
+
+.resultCarouselControl:global(.t-button):hover {
+    color: #fff;
+    background: rgb(0 0 0 / 72%);
+}
+
+.resultCarouselControl:global(.t-button):focus-visible {
+    outline: 2px solid #fff;
+    outline-offset: 2px;
+}
+
+.resultCarouselControl:global(.t-button):disabled {
+    opacity: 0.42;
+    cursor: not-allowed;
+}
+
+.resultCarouselCounter {
+    justify-self: center;
+    padding: 3px 9px;
+    border-radius: 999px;
+    color: #fff;
+    background: rgb(0 0 0 / 56%);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    line-height: 17px;
+    white-space: nowrap;
+    backdrop-filter: blur(8px);
+}
+
 .contentMasonry {
     padding: 2px 4px 16px;
 }
@@ -389,15 +443,19 @@
     align-items: center;
     gap: 7px;
     padding: 0 16px;
+    border: 0;
     border-radius: 999px;
     color: #fff;
     background: rgb(18 20 26 / 74%);
     backdrop-filter: blur(16px);
+    cursor: pointer;
+    font-family: inherit;
     font-size: 13px;
     font-weight: 500;
     line-height: 1;
     opacity: 0;
     pointer-events: none;
+    touch-action: manipulation;
     transform: translate(-50%, 6px);
     transition:
         opacity 160ms ease,
@@ -407,7 +465,18 @@
 .templateCard:hover .templateHoverAction,
 .templateCard:focus-within .templateHoverAction {
     opacity: 1;
+    pointer-events: auto;
     transform: translate(-50%, 0);
+}
+
+.templateHoverAction:focus-visible {
+    outline: 2px solid #fff;
+    outline-offset: 2px;
+}
+
+.templateHoverAction:disabled {
+    cursor: not-allowed;
+    opacity: 0.62;
 }
 
 .templateBody {
@@ -481,11 +550,26 @@
 }
 
 .templateModel b {
+    min-width: 0;
+    flex: 1 1 auto;
     overflow: hidden;
     color: var(--td-text-color-primary);
     font-weight: 600;
+    text-align: right;
     text-overflow: ellipsis;
     white-space: nowrap;
+}
+
+.templateModel > span {
+    flex: 0 0 auto;
+    white-space: nowrap;
+}
+
+.templateUnavailableReason {
+    margin: 0;
+    color: var(--td-warning-color);
+    font-size: 12px;
+    line-height: 18px;
 }
 
 .templateMineReviewNote {
@@ -636,6 +720,13 @@
     color: var(--td-text-color-secondary);
     font-size: 13px;
     line-height: 22px;
+}
+
+.templateResultDisclaimer {
+    margin: 0;
+    color: var(--td-text-color-secondary);
+    font-size: 12px;
+    line-height: 18px;
 }
 
 .templatePreviewNotice {
@@ -1059,7 +1150,11 @@
 }
 
 .composerNotice {
+    display: flex;
     width: min(100%, 1040px);
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
     margin: 0 auto 8px;
     padding: 9px 12px;
     border: 1px solid var(--td-component-stroke);
@@ -1070,6 +1165,33 @@
     line-height: 18px;
     box-shadow: var(--td-shadow-1);
     backdrop-filter: blur(12px);
+}
+
+.composerNoticeContent {
+    display: flex;
+    min-width: 0;
+    flex: 1 1 auto;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.composerNoticeClose:global(.t-button) {
+    width: 28px;
+    height: 28px;
+    min-width: 28px;
+    padding: 0;
+    flex: none;
+    color: var(--td-text-color-secondary);
+}
+
+.composerNoticeClose:global(.t-button):hover {
+    color: var(--td-text-color-primary);
+}
+
+.composerNoticeClose:global(.t-button):focus-visible {
+    outline: 2px solid var(--td-brand-color);
+    outline-offset: 2px;
 }
 
 .composerDock {
@@ -1154,6 +1276,25 @@
         min-height: 260px;
     }
 
+    .resultCarouselControls {
+        right: 8px;
+        bottom: 34px;
+        left: 8px;
+        grid-template-columns: 28px minmax(0, 1fr) 28px;
+        gap: 4px;
+    }
+
+    .resultCarouselControl:global(.t-button) {
+        width: 28px;
+        height: 28px;
+    }
+
+    .resultCarouselCounter {
+        padding: 2px 7px;
+        font-size: 10px;
+        line-height: 16px;
+    }
+
     .feedTile {
         height: auto;
         margin-bottom: 10px;
@@ -1190,9 +1331,7 @@
     }
 
     .templateModel {
-        flex-direction: column;
-        align-items: flex-start;
-        gap: 2px;
+        gap: 6px;
     }
 
     .activityCard {
@@ -1262,6 +1401,17 @@
         padding: 22px 0 var(--app-shell-edge-inset);
     }
 
+    .composerNotice {
+        gap: 8px;
+        padding: 8px 10px;
+    }
+
+    .composerNoticeClose:global(.t-button) {
+        width: 26px;
+        height: 26px;
+        min-width: 26px;
+    }
+
     .composerPlaceholder {
         height: 66px;
         border-radius: 16px;
@@ -1272,6 +1422,16 @@
     .cardAdminEdit:global(.t-button) {
         opacity: 1;
         pointer-events: auto;
+    }
+
+    .templateHoverAction {
+        opacity: 1;
+        pointer-events: auto;
+        transform: translate(-50%, 0);
+    }
+
+    .templateHoverAction:disabled {
+        opacity: 0.62;
     }
 
     .generationTileHover {

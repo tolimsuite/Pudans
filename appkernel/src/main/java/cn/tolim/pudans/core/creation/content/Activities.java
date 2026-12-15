@@ -3,6 +3,7 @@ package cn.tolim.pudans.core.creation.content;
 import cn.tolim.pudans.contract.creation.Activity;
 import cn.tolim.pudans.contract.creation.ActivitySubmission;
 import cn.tolim.pudans.contract.creation.CreationValues;
+import cn.tolim.pudans.contract.creation.Work;
 import cn.tolim.pudans.contract.creation.dto.ActivityFeed;
 import cn.tolim.pudans.contract.creation.dto.ActivitySubmissionPage;
 import cn.tolim.pudans.contract.creation.dto.ActivitySubmissionReviewRequest;
@@ -11,6 +12,7 @@ import cn.tolim.pudans.contract.creation.dto.ActivityUpsertRequest;
 import cn.tolim.pudans.contract.creation.dto.WorkPage;
 import cn.tolim.pudans.core.creation.archive.Assets;
 import cn.tolim.pudans.core.storage.StorageTransfer;
+import cn.tolim.pudans.core.user.Accounts;
 import cn.tolim.pudans.infra.exception.ApiException;
 import cn.tolim.pudans.infra.r2dbc.creation.ActivityRepository;
 import cn.tolim.pudans.infra.r2dbc.creation.ActivitySubmissionRepository;
@@ -41,6 +43,11 @@ public class Activities {
     private static final String ALL_EMPTY_STATE = "暂无活动。";
 
     private static final String SUBMISSION_EMPTY_STATE = "暂无提交记录。";
+
+    private static final String SUBMISSION_WORK_UNAVAILABLE = "activity-submission-work-unavailable";
+
+    private static final String SUBMISSION_WORK_UNAVAILABLE_MESSAGE =
+            "投稿作品已失效或已下架，无法审核。";
     // 活动状态与内容状态共用一套值，筛选时只接受已登记的状态。
     private static final Set<String> ACTIVITY_STATUSES = Set.of(
             CreationValues.CONTENT_STATUS_DRAFT,
@@ -68,6 +75,8 @@ public class Activities {
     private final AssetRepository assetRepository;
 
     private final StorageTransfer storageTransfer;
+
+    private final Accounts accounts;
 
     private Clock clock = Clock.systemUTC();
 
@@ -140,9 +149,16 @@ public class Activities {
 
     // 管理端创建的活动先保持私有草稿，审核后再公开。
     public Mono<Activity> create(RequestIdentity identity, ActivityUpsertRequest request) {
-        return validateContent(identity, request)
+        return create(identity, request, false);
+    }
+
+    // 平台运营可从平台资产库选择活动封面，资产归属仍按活动创建者校验。
+    public Mono<Activity> create(
+            RequestIdentity identity, ActivityUpsertRequest request, boolean platformAdmin) {
+        return validateContent(identity, request, platformAdmin, identity.ownerId())
                 .flatMap(content -> {
                     var now = now();
+                    var official = content.official() == null || content.official();
                     return activities.insert(new Activity(
                             UUID.randomUUID(),
                             identity.ownerId(),
@@ -155,11 +171,13 @@ public class Activities {
                             content.templateId(),
                             CreationValues.CONTENT_STATUS_DRAFT,
                             CreationValues.VISIBILITY_PRIVATE,
-                            Boolean.TRUE.equals(content.official()),
+                            official,
                             content.startsAt(),
                             content.endsAt(),
                             now,
-                            now));
+                            now,
+                            content.prizes(),
+                            null));
                 })
                 .onErrorMap(
                         DataIntegrityViolationException.class,
@@ -169,38 +187,58 @@ public class Activities {
     // 已审核、上架或归档中的活动必须保持不可变。
     public Mono<Activity> update(
             RequestIdentity identity, UUID activityId, ActivityUpsertRequest request) {
-        return validateContent(identity, request)
-                .flatMap(content -> require(activityId).flatMap(activity -> {
+        return update(identity, activityId, request, false);
+    }
+
+    // 平台运营可按管理权限编辑其他工作区活动，普通调用仍要求同归属。
+    public Mono<Activity> update(
+            RequestIdentity identity,
+            UUID activityId,
+            ActivityUpsertRequest request,
+            boolean platformAdmin) {
+        return require(activityId)
+                .flatMap(activity -> {
                     if (CreationValues.CONTENT_STATUS_PUBLISHED.equals(activity.status())
                             || CreationValues.CONTENT_STATUS_APPROVED.equals(activity.status())
                             || CreationValues.CONTENT_STATUS_ARCHIVED.equals(activity.status())) {
                         return Mono.error(reviewConflict(
                                 "activity-not-editable", "已审核、上架或归档中的活动不能编辑。"));
                     }
-                    var updated = new Activity(
-                            activity.id(),
-                            activity.ownerId(),
-                            activity.workspaceId(),
-                            content.title(),
-                            content.description(),
-                            content.categoryKey(),
-                            content.rules(),
-                            content.coverAssetId(),
-                            content.templateId(),
-                            activity.status(),
-                            activity.visibility(),
-                            content.official() == null
-                                    ? activity.official()
-                                    : content.official(),
-                            content.startsAt(),
-                            content.endsAt(),
-                            activity.createdAt(),
-                            now());
-                    return activities
-                            .updateContent(updated, updated.updatedAt())
-                            .switchIfEmpty(Mono.error(reviewConflict(
-                                    "activity-not-editable", "活动状态已变更，无法编辑。")));
-                }))
+                    if (!platformAdmin
+                            && !ContentVisibility.owns(
+                                    activity.ownerId(), activity.workspaceId(), identity)) {
+                        return Mono.error(new ApiException(
+                                HttpStatus.NOT_FOUND, "activity-not-found", "活动不存在。"));
+                    }
+                    return validateContent(identity, request, platformAdmin, activity.ownerId())
+                            .flatMap(content -> {
+                                var updated = new Activity(
+                                        activity.id(),
+                                        activity.ownerId(),
+                                        activity.workspaceId(),
+                                        content.title(),
+                                        content.description(),
+                                        content.categoryKey(),
+                                        content.rules(),
+                                        content.coverAssetId(),
+                                        content.templateId(),
+                                        activity.status(),
+                                        activity.visibility(),
+                                        content.official() == null
+                                                ? activity.official()
+                                                : content.official(),
+                                        content.startsAt(),
+                                        content.endsAt(),
+                                        activity.createdAt(),
+                                        now(),
+                                        content.prizes(),
+                                        null);
+                                return activities
+                                        .updateContent(updated, updated.updatedAt())
+                                        .switchIfEmpty(Mono.error(reviewConflict(
+                                                "activity-not-editable", "活动状态已变更，无法编辑。")));
+                            });
+                })
                 .onErrorMap(
                         DataIntegrityViolationException.class,
                         ignored -> referenceInvalid());
@@ -218,9 +256,12 @@ public class Activities {
             }
             return activities.updateStatus(
                     activity.id(),
+                    activity.status(),
                     CreationValues.CONTENT_STATUS_APPROVED,
                     activity.visibility(),
-                    now());
+                    now())
+                    .switchIfEmpty(Mono.error(reviewConflict(
+                            "activity-status-changed", "活动状态已变更，请刷新后重试。")));
         });
     }
 
@@ -236,9 +277,12 @@ public class Activities {
             }
             return activities.updateStatus(
                     activity.id(),
+                    activity.status(),
                     CreationValues.CONTENT_STATUS_REJECTED,
                     CreationValues.VISIBILITY_PRIVATE,
-                    now());
+                    now())
+                    .switchIfEmpty(Mono.error(reviewConflict(
+                            "activity-status-changed", "活动状态已变更，请刷新后重试。")));
         });
     }
 
@@ -250,9 +294,12 @@ public class Activities {
             }
             return activities.updateStatus(
                     activity.id(),
+                    activity.status(),
                     CreationValues.CONTENT_STATUS_PUBLISHED,
                     CreationValues.VISIBILITY_PUBLIC,
-                    now());
+                    now())
+                    .switchIfEmpty(Mono.error(reviewConflict(
+                            "activity-status-changed", "活动状态已变更，请刷新后重试。")));
         });
     }
 
@@ -264,9 +311,12 @@ public class Activities {
             }
             return activities.updateStatus(
                     activity.id(),
+                    activity.status(),
                     CreationValues.CONTENT_STATUS_APPROVED,
                     CreationValues.VISIBILITY_PRIVATE,
-                    now());
+                    now())
+                    .switchIfEmpty(Mono.error(reviewConflict(
+                            "activity-status-changed", "活动状态已变更，请刷新后重试。")));
         });
     }
 
@@ -282,9 +332,12 @@ public class Activities {
             }
             return activities.updateStatus(
                     activity.id(),
+                    activity.status(),
                     CreationValues.CONTENT_STATUS_ARCHIVED,
                     CreationValues.VISIBILITY_PRIVATE,
-                    now());
+                    now())
+                    .switchIfEmpty(Mono.error(reviewConflict(
+                            "activity-status-changed", "活动状态已变更，请刷新后重试。")));
         });
     }
 
@@ -347,35 +400,40 @@ public class Activities {
     }
 
     public Mono<ActivitySubmissionPage> mine(RequestIdentity identity, UUID activityId) {
-        return requireVisible(identity, activityId)
+        return require(activityId)
                 .flatMap(activity -> submissions.listMine(
                         activity.id(), identity.ownerId(), identity.workspaceId()))
+                .flatMap(this::enrichSubmissions)
                 .map(items -> new ActivitySubmissionPage(
                         items, items.isEmpty() ? SUBMISSION_EMPTY_STATE : null));
     }
 
     // 管理端投稿列表按状态过滤，游标基于提交时间。
     public Mono<ActivitySubmissionPage> submissions(
-            UUID activityId, String status, String cursor, Integer requestedLimit) {
+            UUID activityId,
+            String q,
+            String status,
+            String cursor,
+            Integer requestedLimit) {
         var normalizedStatus = normalizeSubmissionStatus(status);
         var limit = CreationCursor.limit(requestedLimit);
         var position = CreationCursor.decode(cursor, "activity-submission-cursor-invalid");
         return require(activityId)
                 .flatMap(activity -> submissions.listAll(
-                        activity.id(), normalizedStatus, position, limit + 1))
-                .map(fetched -> {
+                        activity.id(), q, normalizedStatus, position, limit + 1))
+                .flatMap(fetched -> enrichSubmissions(fetched).map(items -> {
                     var hasMore = fetched.size() > limit;
-                    var items = hasMore ? fetched.subList(0, limit) : fetched;
-                    var nextCursor = hasMore && !items.isEmpty()
+                    var pageItems = hasMore ? items.subList(0, limit) : items;
+                    var nextCursor = hasMore && !pageItems.isEmpty()
                             ? CreationCursor.encode(
-                            items.getLast().submittedAt(), items.getLast().id())
+                            pageItems.getLast().submittedAt(), pageItems.getLast().id())
                             : null;
                     return new ActivitySubmissionPage(
-                            List.copyOf(items),
+                            List.copyOf(pageItems),
                             nextCursor,
                             limit,
-                            items.isEmpty() ? SUBMISSION_EMPTY_STATE : null);
-                });
+                            pageItems.isEmpty() ? SUBMISSION_EMPTY_STATE : null);
+                }));
     }
 
     // 只有已提交状态可审核，避免重复审核覆盖结果。
@@ -399,6 +457,7 @@ public class Activities {
                                 HttpStatus.NOT_FOUND,
                                 "activity-submission-not-found",
                                 "提交记录不存在。"))))
+                .flatMap(submission -> requireReviewableWork(submission).thenReturn(submission))
                 .flatMap(submission -> {
                     if (!CreationValues.SUBMISSION_STATUS_SUBMITTED.equals(submission.status())) {
                         return Mono.error(reviewConflict(
@@ -418,6 +477,55 @@ public class Activities {
                                     "activity-submission-not-reviewable",
                                     "提交状态已变更，无法审核。")));
                 });
+    }
+
+    // 投稿队列需要作品卡片信息，作品已删除时保留记录并返回空作品详情。
+    private Mono<List<ActivitySubmission>> enrichSubmissions(List<ActivitySubmission> items) {
+        return Flux.fromIterable(items)
+                .concatMap(this::withSubmissionWork)
+                .collectList();
+    }
+
+    private Mono<ActivitySubmission> withSubmissionWork(ActivitySubmission submission) {
+        return works.findById(submission.workId())
+                .flatMap(work -> ownerDisplayName(submission.ownerId())
+                        .map(name -> submission.withWorkDetails(
+                                work.title(),
+                                work.status(),
+                                work.coverAssetId(),
+                                name)))
+                .onErrorResume(error -> Mono.just(submission))
+                .defaultIfEmpty(submission);
+    }
+
+    private Mono<String> ownerDisplayName(String ownerId) {
+        return accounts.getUser(ownerId)
+                .map(user -> {
+                    var spec = user.getSpec();
+                    return spec == null || !StringUtils.hasText(spec.getDisplayName())
+                            ? ownerId
+                            : spec.getDisplayName().trim();
+                })
+                .onErrorResume(error -> Mono.just(ownerId))
+                .defaultIfEmpty(ownerId);
+    }
+
+    // 审核前再次确认作品仍是公开上架状态，避免用失效作品通过投稿。
+    private Mono<Void> requireReviewableWork(ActivitySubmission submission) {
+        return works.findById(submission.workId())
+                .flatMap(work -> ContentVisibility.isPublicPublished(
+                                work.status(), work.visibility(), work.publishedAt())
+                        ? Mono.<Void>empty()
+                        : Mono.error(reviewConflict(
+                                SUBMISSION_WORK_UNAVAILABLE,
+                                SUBMISSION_WORK_UNAVAILABLE_MESSAGE)))
+                .onErrorMap(
+                        ApiException.class,
+                        error -> "work-not-found".equals(error.getCode())
+                                ? reviewConflict(
+                                        SUBMISSION_WORK_UNAVAILABLE,
+                                        SUBMISSION_WORK_UNAVAILABLE_MESSAGE)
+                                : error);
     }
 
     void setClock(Clock clock) {
@@ -442,9 +550,12 @@ public class Activities {
                 activity.status(), activity.visibility());
     }
 
-    // 分类、封面、模板依次校验，任一引用无效即拒绝写入。
+    // 平台运营使用平台资产库时，只放宽资产可读范围，不放开归属校验。
     private Mono<NormalizedActivity> validateContent(
-            RequestIdentity identity, ActivityUpsertRequest request) {
+            RequestIdentity identity,
+            ActivityUpsertRequest request,
+            boolean platformAdmin,
+            String activityOwnerId) {
         if (request == null) {
             return Mono.error(new ApiException(
                     HttpStatus.BAD_REQUEST, "activity-body-required", "活动内容不能为空。"));
@@ -474,7 +585,20 @@ public class Activities {
                 : categories.validate(categoryKey);
         var coverValidation = request.coverAssetId() == null
                 ? Mono.<Void>empty()
-                : assets.require(identity, request.coverAssetId()).then();
+                : (platformAdmin
+                                ? assets.requireAny(request.coverAssetId())
+                                : assets.require(identity, request.coverAssetId()))
+                        .flatMap(cover -> !"image".equals(cover.kind())
+                                ? Mono.error(new ApiException(
+                                        HttpStatus.BAD_REQUEST,
+                                        "activity-cover-kind-invalid",
+                                        "活动封面必须是图片资产。"))
+                                : platformAdmin && !activityOwnerId.equals(cover.ownerId())
+                                        ? Mono.error(new ApiException(
+                                                HttpStatus.BAD_REQUEST,
+                                                "activity-cover-owner-invalid",
+                                                "活动封面必须属于活动创建者。"))
+                                        : Mono.<Void>empty());
         var templateValidation = request.templateId() == null
                 ? Mono.<Void>empty()
                 : templates.view(identity, request.templateId()).then();
@@ -486,6 +610,7 @@ public class Activities {
                         normalizeNullable(request.description()),
                         categoryKey,
                         normalizeNullable(request.rules()),
+                        normalizeNullable(request.prizes()),
                         request.coverAssetId(),
                         request.templateId(),
                         request.official(),
@@ -629,6 +754,7 @@ public class Activities {
             String description,
             String categoryKey,
             String rules,
+            String prizes,
             UUID coverAssetId,
             UUID templateId,
             Boolean official,

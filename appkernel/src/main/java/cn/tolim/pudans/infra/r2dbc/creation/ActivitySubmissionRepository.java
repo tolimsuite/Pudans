@@ -56,6 +56,14 @@ public class ActivitySubmissionRepository {
             FROM activity_submissions
             WHERE activity_id = :activityId
                 AND (CAST(:status AS varchar) IS NULL OR status = :status)
+                AND (CAST(:q AS varchar) IS NULL
+                    OR EXISTS (
+                        SELECT 1
+                        FROM works work
+                        WHERE work.id = activity_submissions.work_id
+                            AND (COALESCE(work.title, '') ILIKE :q ESCAPE '!'
+                                OR COALESCE(work.description, '') ILIKE :q ESCAPE '!'
+                                OR COALESCE(activity_submissions.owner_id, '') ILIKE :q ESCAPE '!')))
                 AND (CAST(:cursorTime AS timestamptz) IS NULL
                     OR (submitted_at, id) <
                         (CAST(:cursorTime AS timestamptz), CAST(:cursorId AS uuid)))
@@ -149,7 +157,19 @@ public class ActivitySubmissionRepository {
             String status,
             CreationCursor.Position cursor,
             int fetchLimit) {
+        return listAll(activityId, null, status, cursor, fetchLimit);
+    }
+
+    public Mono<List<ActivitySubmission>> listAll(
+            UUID activityId,
+            String q,
+            String status,
+            CreationCursor.Position cursor,
+            int fetchLimit) {
         var spec = databaseClient.sql(LIST_ALL_SQL).bind("activityId", activityId);
+        spec = q == null || q.isBlank()
+                ? spec.bindNull("q", String.class)
+                : spec.bind("q", CreationRows.likePattern(q));
         spec = bindNullable(spec, "status", status, String.class);
         if (cursor == null) {
             spec = spec.bindNull("cursorTime", OffsetDateTime.class).bindNull("cursorId", UUID.class);

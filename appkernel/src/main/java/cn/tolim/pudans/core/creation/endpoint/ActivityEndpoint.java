@@ -1,14 +1,23 @@
 package cn.tolim.pudans.core.creation.endpoint;
 
 import static org.springdoc.core.fn.builders.apiresponse.Builder.responseBuilder;
+import static org.springdoc.core.fn.builders.content.Builder.contentBuilder;
+import static org.springdoc.core.fn.builders.parameter.Builder.parameterBuilder;
+import static org.springdoc.core.fn.builders.requestbody.Builder.requestBodyBuilder;
+import static org.springdoc.core.fn.builders.schema.Builder.schemaBuilder;
 
 import cn.tolim.pudans.contract.creation.Activity;
+import cn.tolim.pudans.contract.creation.ActivitySubmission;
 import cn.tolim.pudans.contract.creation.CreationValues;
+import cn.tolim.pudans.contract.creation.dto.ActivityFeed;
+import cn.tolim.pudans.contract.creation.dto.ActivitySubmissionPage;
 import cn.tolim.pudans.contract.creation.dto.ActivitySubmissionReviewRequest;
 import cn.tolim.pudans.contract.creation.dto.ActivitySubmissionRequest;
 import cn.tolim.pudans.contract.creation.dto.ActivityUpsertRequest;
+import cn.tolim.pudans.contract.creation.dto.WorkPage;
 import cn.tolim.pudans.core.creation.content.Activities;
 import cn.tolim.pudans.core.creation.content.Creators;
+import cn.tolim.pudans.core.rbac.permission.UiPermissions;
 import cn.tolim.pudans.extension.contract.endpoint.CustomEndpoint;
 import cn.tolim.pudans.infra.exception.ApiException;
 import cn.tolim.pudans.infra.utils.ReactiveRequestIdentity;
@@ -17,7 +26,9 @@ import java.util.Map;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import org.springdoc.webflux.core.fn.SpringdocRouteBuilder;
+import io.swagger.v3.oas.annotations.enums.ParameterIn;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 import org.springframework.web.reactive.function.server.RouterFunction;
@@ -32,6 +43,10 @@ public class ActivityEndpoint implements CustomEndpoint {
 
     private static final String TAG = "ActivityV1alpha1";
 
+    private static final String MANAGE_ACTIVITIES = "creation-content:manage-activities";
+
+    private static final String REVIEW_SUBMISSIONS = "creation-content:review-submissions";
+
     private final Activities activities;
 
     private final Creators creators;
@@ -40,6 +55,8 @@ public class ActivityEndpoint implements CustomEndpoint {
 
     private final CreationAudit audits;
 
+    private final UiPermissions uiPermissions;
+
     // 路由声明集中在此，路径顺序与文档描述保持一致。
     @Override
     public RouterFunction<ServerResponse> endpoint() {
@@ -47,54 +64,79 @@ public class ActivityEndpoint implements CustomEndpoint {
                 .GET("/activities/-/feed", this::activityFeed, builder -> builder.operationId("getActivityFeed")
                         .description("List published public activities with cursor pagination.")
                         .tag(TAG)
-                        .response(responseBuilder().responseCode("200").description("Activity feed")))
+                        .parameter(queryParameter("q", "Search title, description or prizes."))
+                        .parameter(queryParameter("category", "Content category key."))
+                        .parameter(queryParameter("cursor", "Opaque cursor from nextCursor."))
+                        .parameter(limitParameter())
+                        .response(responseBuilder()
+                                .responseCode("200")
+                                .implementation(ActivityFeed.class)))
                 .GET("/activities/-/all", this::allActivityFeed, builder -> builder.operationId("listAllActivities")
                         .description("List all activities with cursor pagination for administration.")
                         .tag(TAG)
-                        .response(responseBuilder().responseCode("200").description("Activity feed")))
+                        .parameter(queryParameter("q", "Search title, description or prizes."))
+                        .parameter(queryParameter("category", "Content category key."))
+                        .parameter(queryParameter("status", "Activity status filter."))
+                        .parameter(queryParameter("cursor", "Opaque cursor from nextCursor."))
+                        .parameter(limitParameter())
+                        .response(responseBuilder()
+                                .responseCode("200")
+                                .implementation(ActivityFeed.class)))
                 .GET("/activities/{name}/view", this::viewActivity, builder -> builder.operationId("viewActivity")
                         .description("View a public published activity or an owned activity.")
                         .tag(TAG)
-                        .response(responseBuilder().responseCode("200").description("Activity view")))
+                        .parameter(pathParameter("name", "Activity identifier."))
+                        .response(responseBuilder().implementation(Activity.class)))
                 .GET("/activities/{name}/works", this::activityWorks, builder -> builder
                         .operationId("listActivityWorks")
                         .description("List publicly published works approved for a visible activity.")
                         .tag(TAG)
-                        .response(responseBuilder().responseCode("200").description("Activity works")))
+                        .parameter(pathParameter("name", "Activity identifier."))
+                        .parameter(queryParameter("cursor", "Opaque cursor from nextCursor."))
+                        .parameter(limitParameter())
+                        .response(responseBuilder().implementation(WorkPage.class)))
                 .POST("/activities/-/create", this::createActivity, builder -> builder
                         .operationId("createActivity")
                         .description("Create a private draft activity for platform operations.")
                         .tag(TAG)
-                        .response(responseBuilder().responseCode("201").description("Activity draft")))
+                        .requestBody(activityUpsertRequest())
+                        .response(responseBuilder().responseCode("201").implementation(Activity.class)))
                 .PUT("/activities/{name}", this::updateActivity, builder -> builder
                         .operationId("updateActivity")
                         .description("Update an activity that is not approved, published or archived.")
                         .tag(TAG)
+                        .parameter(pathParameter("name", "Activity identifier."))
+                        .requestBody(activityUpsertRequest())
                         .response(responseBuilder().implementation(Activity.class)))
                 .POST("/activities/{name}/approve", this::approveActivity, builder -> builder
                         .operationId("approveActivity")
                         .description("Approve an activity for publication.")
                         .tag(TAG)
+                        .parameter(pathParameter("name", "Activity identifier."))
                         .response(responseBuilder().implementation(Activity.class)))
                 .POST("/activities/{name}/reject", this::rejectActivity, builder -> builder
                         .operationId("rejectActivity")
                         .description("Reject an activity during content review.")
                         .tag(TAG)
+                        .parameter(pathParameter("name", "Activity identifier."))
                         .response(responseBuilder().implementation(Activity.class)))
                 .POST("/activities/{name}/publish", this::publishActivity, builder -> builder
                         .operationId("publishActivity")
                         .description("Publish an approved activity.")
                         .tag(TAG)
+                        .parameter(pathParameter("name", "Activity identifier."))
                         .response(responseBuilder().implementation(Activity.class)))
                 .POST("/activities/{name}/unpublish", this::unpublishActivity, builder -> builder
                         .operationId("unpublishActivity")
                         .description("Unpublish a published activity.")
                         .tag(TAG)
+                        .parameter(pathParameter("name", "Activity identifier."))
                         .response(responseBuilder().implementation(Activity.class)))
                 .POST("/activities/{name}/archive", this::archiveActivity, builder -> builder
                         .operationId("archiveActivity")
                         .description("Archive an activity that is not published.")
                         .tag(TAG)
+                        .parameter(pathParameter("name", "Activity identifier."))
                         .response(responseBuilder().implementation(Activity.class)))
                 .POST(
                         "/activities/{name}/submissions",
@@ -102,35 +144,53 @@ public class ActivityEndpoint implements CustomEndpoint {
                         builder -> builder.operationId("submitActivity")
                                 .description("Submit an owned work to a visible activity.")
                                 .tag(TAG)
-                                .response(responseBuilder().responseCode("200").description("Activity submission")))
+                                .parameter(pathParameter("name", "Activity identifier."))
+                                .requestBody(requestBodyBuilder()
+                                        .required(true)
+                                        .content(contentBuilder()
+                                                .mediaType(MediaType.APPLICATION_JSON_VALUE)
+                                                .schema(schemaBuilder().implementation(ActivitySubmissionRequest.class))))
+                                .response(responseBuilder().implementation(ActivitySubmission.class)))
                 .GET(
                         "/activities/{name}/submissions/-/mine",
                         this::mySubmissions,
                         builder -> builder.operationId("getMyActivitySubmissions")
                                 .description("List the current identity activity submissions.")
                                 .tag(TAG)
-                                .response(responseBuilder().responseCode("200").description("Activity submissions")))
+                                .parameter(pathParameter("name", "Activity identifier."))
+                                .response(responseBuilder().implementation(ActivitySubmissionPage.class)))
                 .GET(
                         "/activities/{name}/submission-queue",
                         this::submissionQueue,
                         builder -> builder.operationId("listActivitySubmissionQueue")
                                 .description("List all submissions for an activity for administration.")
                                 .tag(TAG)
-                                .response(responseBuilder().responseCode("200").description("Submission queue")))
+                                .parameter(pathParameter("name", "Activity identifier."))
+                                .parameter(queryParameter("q", "Search work title, description or owner."))
+                                .parameter(queryParameter("status", "Submission status filter."))
+                                .parameter(queryParameter("cursor", "Opaque cursor from nextCursor."))
+                                .parameter(limitParameter())
+                                .response(responseBuilder().implementation(ActivitySubmissionPage.class)))
                 .POST(
                         "/activities/{name}/submission-queue/{submissionId}/approve",
                         request -> reviewSubmission(request, CreationValues.SUBMISSION_STATUS_APPROVED),
                         builder -> builder.operationId("approveActivitySubmission")
                                 .description("Approve a submitted activity work.")
                                 .tag(TAG)
-                                .response(responseBuilder().responseCode("200").description("Approved submission")))
+                                .parameter(pathParameter("name", "Activity identifier."))
+                                .parameter(pathParameter("submissionId", "Submission identifier."))
+                                .requestBody(activitySubmissionReviewRequest())
+                                .response(responseBuilder().implementation(ActivitySubmission.class)))
                 .POST(
                         "/activities/{name}/submission-queue/{submissionId}/reject",
                         request -> reviewSubmission(request, CreationValues.SUBMISSION_STATUS_REJECTED),
                         builder -> builder.operationId("rejectActivitySubmission")
                                 .description("Reject a submitted activity work.")
                                 .tag(TAG)
-                                .response(responseBuilder().responseCode("200").description("Rejected submission")))
+                                .parameter(pathParameter("name", "Activity identifier."))
+                                .parameter(pathParameter("submissionId", "Submission identifier."))
+                                .requestBody(activitySubmissionReviewRequest())
+                                .response(responseBuilder().implementation(ActivitySubmission.class)))
                 .POST("/creators/{name}/-/follow", this::followCreator, builder -> builder.operationId("followCreator")
                         .description("Follow a creator idempotently and return the real follower count.")
                         .tag(TAG)
@@ -186,18 +246,19 @@ public class ActivityEndpoint implements CustomEndpoint {
 
     // 新建活动先记审计再返回 201，草稿默认不公开。
     private Mono<ServerResponse> createActivity(ServerRequest request) {
-        return identity.resolve(request).flatMap(owner -> request
-                .bodyToMono(ActivityUpsertRequest.class)
-                .switchIfEmpty(Mono.error(new ServerWebInputException("请求体不能为空。")))
-                .flatMap(body -> activities.create(owner, body)
-                        .flatMap(activity -> audits
-                                .record(
-                                        request,
-                                        "CREATE_ACTIVITY",
-                                        "Activity",
-                                        activity.id().toString(),
-                                        activitySnapshot(activity))
-                                .thenReturn(activity))))
+        return identity.resolve(request).flatMap(owner -> isPlatformAdmin(owner.ownerId())
+                .flatMap(platformAdmin -> request
+                        .bodyToMono(ActivityUpsertRequest.class)
+                        .switchIfEmpty(Mono.error(new ServerWebInputException("请求体不能为空。")))
+                        .flatMap(body -> activities.create(owner, body, platformAdmin)
+                                .flatMap(activity -> audits
+                                        .record(
+                                                request,
+                                                "CREATE_ACTIVITY",
+                                                "Activity",
+                                                activity.id().toString(),
+                                                activitySnapshot(activity))
+                                        .thenReturn(activity)))))
                 .flatMap(activity -> ServerResponse.status(HttpStatus.CREATED).bodyValue(activity));
     }
 
@@ -206,18 +267,19 @@ public class ActivityEndpoint implements CustomEndpoint {
         var activityId = uuidPath(request, "activity-not-found");
         return identity
                 .resolve(request)
-                .flatMap(owner -> request
-                        .bodyToMono(ActivityUpsertRequest.class)
-                        .switchIfEmpty(Mono.error(new ServerWebInputException("请求体不能为空。")))
-                        .flatMap(body -> activities.update(owner, activityId, body)
-                                .flatMap(activity -> audits
-                                        .record(
-                                                request,
-                                                "UPDATE_ACTIVITY",
-                                                "Activity",
-                                                activity.id().toString(),
-                                                activitySnapshot(activity))
-                                        .thenReturn(activity))))
+                .flatMap(owner -> isPlatformAdmin(owner.ownerId())
+                        .flatMap(platformAdmin -> request
+                                .bodyToMono(ActivityUpsertRequest.class)
+                                .switchIfEmpty(Mono.error(new ServerWebInputException("请求体不能为空。")))
+                                .flatMap(body -> activities.update(owner, activityId, body, platformAdmin)
+                                        .flatMap(activity -> audits
+                                                .record(
+                                                        request,
+                                                        "UPDATE_ACTIVITY",
+                                                        "Activity",
+                                                        activity.id().toString(),
+                                                        activitySnapshot(activity))
+                                                .thenReturn(activity)))))
                 .flatMap(activity -> ServerResponse.ok().bodyValue(activity));
     }
 
@@ -291,12 +353,15 @@ public class ActivityEndpoint implements CustomEndpoint {
     // 管理端队列按状态过滤，游标基于提交时间。
     private Mono<ServerResponse> submissionQueue(ServerRequest request) {
         var activityId = uuidPath(request, "activity-not-found");
-        return activities
-                .submissions(
-                        activityId,
-                        query(request, "status"),
-                        query(request, "cursor"),
-                        integerQuery(request, "limit"))
+        return identity
+                .resolve(request)
+                .flatMap(owner -> requirePermission(owner.ownerId(), REVIEW_SUBMISSIONS)
+                        .then(Mono.defer(() -> activities.submissions(
+                                activityId,
+                                query(request, "q"),
+                                query(request, "status"),
+                                query(request, "cursor"),
+                                integerQuery(request, "limit")))))
                 .flatMap(page -> ServerResponse.ok().bodyValue(page));
     }
 
@@ -305,10 +370,14 @@ public class ActivityEndpoint implements CustomEndpoint {
         var activityId = uuidPath(request, "activity-not-found");
         var submissionId = uuidPath(
                 request, "submissionId", "activity-submission-not-found", "提交记录不存在。");
-        return request
-                .bodyToMono(ActivitySubmissionReviewRequest.class)
-                .defaultIfEmpty(new ActivitySubmissionReviewRequest(null))
-                .flatMap(body -> activities.reviewSubmission(activityId, submissionId, status, body))
+        return identity
+                .resolve(request)
+                .flatMap(owner -> requirePermission(owner.ownerId(), REVIEW_SUBMISSIONS)
+                        .then(Mono.defer(() -> request
+                                .bodyToMono(ActivitySubmissionReviewRequest.class)
+                                .defaultIfEmpty(new ActivitySubmissionReviewRequest(null))
+                                .flatMap(body -> activities.reviewSubmission(
+                                        activityId, submissionId, status, body)))))
                 .flatMap(submission -> audits
                         .record(
                                 request,
@@ -385,6 +454,71 @@ public class ActivityEndpoint implements CustomEndpoint {
         } catch (IllegalArgumentException error) {
             throw new ApiException(HttpStatus.NOT_FOUND, errorCode, message);
         }
+    }
+
+    private Mono<Void> requirePermission(String ownerId, String permission) {
+        return uiPermissions
+                .uiPermissionsOf(ownerId)
+                .map(granted -> granted.contains(UiPermissions.ALL_UI_PERMISSIONS)
+                        || granted.contains(permission))
+                .flatMap(granted -> granted
+                        ? Mono.empty()
+                        : Mono.error(new ApiException(
+                                HttpStatus.FORBIDDEN,
+                                "activity-permission-required",
+                                "当前身份缺少活动管理权限。")));
+    }
+
+    private Mono<Boolean> isPlatformAdmin(String ownerId) {
+        return uiPermissions
+                .uiPermissionsOf(ownerId)
+                .map(granted -> granted.contains(UiPermissions.ALL_UI_PERMISSIONS)
+                        || granted.contains(MANAGE_ACTIVITIES));
+    }
+
+    private static org.springdoc.core.fn.builders.parameter.Builder queryParameter(
+            String name, String description) {
+        return parameterBuilder()
+                .in(ParameterIn.QUERY)
+                .name(name)
+                .required(false)
+                .description(description)
+                .implementation(String.class);
+    }
+
+    private static org.springdoc.core.fn.builders.parameter.Builder limitParameter() {
+        return parameterBuilder()
+                .in(ParameterIn.QUERY)
+                .name("limit")
+                .required(false)
+                .description("Maximum number of items (1-100, default 20).")
+                .implementation(Integer.class);
+    }
+
+    private static org.springdoc.core.fn.builders.parameter.Builder pathParameter(
+            String name, String description) {
+        return parameterBuilder()
+                .in(ParameterIn.PATH)
+                .name(name)
+                .required(true)
+                .description(description)
+                .implementation(String.class);
+    }
+
+    private static org.springdoc.core.fn.builders.requestbody.Builder activityUpsertRequest() {
+        return requestBodyBuilder()
+                .required(true)
+                .content(contentBuilder()
+                        .mediaType(MediaType.APPLICATION_JSON_VALUE)
+                        .schema(schemaBuilder().implementation(ActivityUpsertRequest.class)));
+    }
+
+    private static org.springdoc.core.fn.builders.requestbody.Builder activitySubmissionReviewRequest() {
+        return requestBodyBuilder()
+                .required(false)
+                .content(contentBuilder()
+                        .mediaType(MediaType.APPLICATION_JSON_VALUE)
+                        .schema(schemaBuilder().implementation(ActivitySubmissionReviewRequest.class)));
     }
 
     private static String query(ServerRequest request, String name) {
