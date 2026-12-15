@@ -240,6 +240,16 @@ class SelfServiceRoleTemplateRulesTest {
                 "role-template-manage-agent-sessions",
                 HttpMethod.POST,
                 API_PREFIX + "/agentprojects");
+        assertDenied(
+                AGENT_TEMPLATE,
+                "role-template-manage-agent-sessions",
+                HttpMethod.GET,
+                API_PREFIX + "/agentsessions/-/all");
+        assertDenied(
+                AGENT_TEMPLATE,
+                "role-template-manage-agent-sessions",
+                HttpMethod.GET,
+                API_PREFIX + "/agentsessions/-/all-summary");
     }
 
     private static void assertAllowed(String template, String roleName, HttpMethod method, String path)

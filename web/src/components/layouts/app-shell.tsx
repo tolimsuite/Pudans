@@ -60,7 +60,7 @@ export function AppShell({
     }, [pageTitle]);
 
     return (
-        <div className={`app-shell${Sidebar ? " app-shell--immersive" : ""}`}>
+        <div className={`app-shell${Sidebar ? "app-shell--immersive" : ""}`}>
             <AppHeader
                 actions={headerActions}
                 activeGroup={activeGroup}

@@ -71,6 +71,11 @@ class DansAdminRoleTemplateRulesTest {
                 BUTTON_TEMPLATE,
                 "role-template-approve-creation-content",
                 HttpMethod.POST,
+                API_PREFIX + "/templates/template-a/approve");
+        assertAllowed(
+                BUTTON_TEMPLATE,
+                "role-template-approve-creation-content",
+                HttpMethod.POST,
                 API_PREFIX + "/works/work-a/approve");
         assertAllowed(
                 BUTTON_TEMPLATE,
@@ -84,9 +89,29 @@ class DansAdminRoleTemplateRulesTest {
                 API_PREFIX + "/activities/activity-a/publish");
         assertAllowed(
                 BUTTON_TEMPLATE,
+                "role-template-publish-creation-content",
+                HttpMethod.POST,
+                API_PREFIX + "/templates/template-a/publish");
+        assertAllowed(
+                BUTTON_TEMPLATE,
+                "role-template-approve-creation-content",
+                HttpMethod.POST,
+                API_PREFIX + "/templates/template-a/approve-publish");
+        assertAllowed(
+                BUTTON_TEMPLATE,
+                "role-template-publish-creation-content",
+                HttpMethod.POST,
+                API_PREFIX + "/templates/template-a/approve-publish");
+        assertAllowed(
+                BUTTON_TEMPLATE,
                 "role-template-unpublish-creation-content",
                 HttpMethod.POST,
                 API_PREFIX + "/works/work-a/unpublish");
+        assertAllowed(
+                BUTTON_TEMPLATE,
+                "role-template-unpublish-creation-content",
+                HttpMethod.POST,
+                API_PREFIX + "/templates/template-a/unpublish");
         assertDenied(
                 BUTTON_TEMPLATE,
                 "role-template-approve-creation-content",
@@ -131,6 +156,11 @@ class DansAdminRoleTemplateRulesTest {
                 "role-template-manage-creation-activities",
                 HttpMethod.POST,
                 API_PREFIX + "/activities/-/create");
+        assertAllowed(
+                BUTTON_TEMPLATE,
+                "role-template-manage-creation-activities",
+                HttpMethod.GET,
+                API_PREFIX + "/assets/-/all");
         assertAllowed(
                 BUTTON_TEMPLATE,
                 "role-template-manage-creation-activities",

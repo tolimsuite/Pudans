@@ -720,6 +720,7 @@ CREATE TABLE IF NOT EXISTS generation_tasks (
     run_id UUID REFERENCES agent_runs (id),
     parent_task_id UUID REFERENCES generation_tasks (id),
     parent_asset_id UUID,
+    template_id UUID,
     media_type VARCHAR(32) NOT NULL,
     operation VARCHAR(32) NOT NULL,
     model_id UUID NOT NULL REFERENCES ai_models (id),
@@ -760,6 +761,11 @@ CREATE INDEX IF NOT EXISTS idx_generation_tasks_run
 @
 CREATE INDEX IF NOT EXISTS idx_generation_tasks_parent
     ON generation_tasks (parent_task_id) WHERE parent_task_id IS NOT NULL;
+@
+ALTER TABLE generation_tasks ADD COLUMN IF NOT EXISTS template_id UUID;
+@
+CREATE INDEX IF NOT EXISTS idx_generation_tasks_template
+    ON generation_tasks (template_id) WHERE template_id IS NOT NULL;
 @
 CREATE TABLE IF NOT EXISTS generation_task_notes (
     task_id UUID NOT NULL PRIMARY KEY REFERENCES generation_tasks (id) ON DELETE CASCADE,
@@ -1362,6 +1368,8 @@ CREATE TABLE IF NOT EXISTS creation_templates (
     title VARCHAR(512) NOT NULL,
     description TEXT,
     media_type VARCHAR(32) NOT NULL,
+    operation VARCHAR(32) NOT NULL DEFAULT 'text',
+    tool_mode VARCHAR(32) NOT NULL DEFAULT 'default',
     prompt TEXT,
     settings_jsonb JSONB NOT NULL DEFAULT '{}'::jsonb,
     parameter_schema_jsonb JSONB NOT NULL DEFAULT '{}'::jsonb,
@@ -1390,6 +1398,25 @@ CREATE INDEX IF NOT EXISTS idx_creation_templates_owner
 @
 ALTER TABLE creation_templates ADD COLUMN IF NOT EXISTS category_key VARCHAR(128);
 @
+ALTER TABLE creation_templates ADD COLUMN IF NOT EXISTS operation VARCHAR(32);
+@
+ALTER TABLE creation_templates ADD COLUMN IF NOT EXISTS tool_mode VARCHAR(32);
+@
+UPDATE creation_templates SET operation = 'text' WHERE operation IS NULL;
+@
+UPDATE creation_templates
+   SET tool_mode = CASE
+       WHEN media_type = 'video' AND operation IN ('text', 'reference', 'frame', 'edit', 'motion', 'continue')
+       THEN operation
+       WHEN media_type = 'video' THEN 'text'
+       ELSE 'default'
+   END
+ WHERE tool_mode IS NULL;
+@
+ALTER TABLE creation_templates ALTER COLUMN operation SET NOT NULL;
+@
+ALTER TABLE creation_templates ALTER COLUMN tool_mode SET NOT NULL;
+@
 CREATE INDEX IF NOT EXISTS idx_creation_templates_explore_category
     ON creation_templates (category_key, published_at DESC, id)
     WHERE status = 'published' AND visibility = 'public' AND published_at IS NOT NULL;
@@ -1401,6 +1428,7 @@ CREATE TABLE IF NOT EXISTS activities (
     title VARCHAR(512) NOT NULL,
     description TEXT,
     rules TEXT,
+    prizes TEXT,
     cover_asset_id UUID REFERENCES assets (id),
     template_id UUID REFERENCES creation_templates (id),
     status VARCHAR(32) NOT NULL DEFAULT 'draft',
@@ -1425,6 +1453,10 @@ CREATE INDEX IF NOT EXISTS idx_activities_owner
 ALTER TABLE activities ADD COLUMN IF NOT EXISTS category_key VARCHAR(128);
 @
 ALTER TABLE activities ADD COLUMN IF NOT EXISTS official BOOLEAN NOT NULL DEFAULT FALSE;
+@
+ALTER TABLE activities ADD COLUMN IF NOT EXISTS prizes TEXT;
+@
+ALTER TABLE activities ALTER COLUMN official SET DEFAULT TRUE;
 @
 CREATE TABLE IF NOT EXISTS works (
     id UUID NOT NULL PRIMARY KEY,
@@ -1642,7 +1674,7 @@ CREATE TABLE IF NOT EXISTS content_shares (
     access_count BIGINT NOT NULL DEFAULT 0,
     CHECK (btrim(owner_id) <> ''),
     CHECK (btrim(workspace_id) <> ''),
-    CHECK (resource_type IN ('work', 'generation')),
+    CHECK (resource_type IN ('work', 'generation', 'agent-session')),
     CHECK (expires_at > created_at)
 );
 @
@@ -1651,4 +1683,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_content_shares_token_hash
 @
 CREATE INDEX IF NOT EXISTS idx_content_shares_owner
     ON content_shares (owner_id, created_at DESC);
+@
+ALTER TABLE content_shares DROP CONSTRAINT IF EXISTS content_shares_resource_type_check;
+@
+ALTER TABLE content_shares ADD CONSTRAINT content_shares_resource_type_check
+    CHECK (resource_type IN ('work', 'generation', 'agent-session'));
 @
