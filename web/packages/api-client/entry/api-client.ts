@@ -2,6 +2,7 @@ import axios, { type AxiosInstance } from "axios";
 import QueryString from "qs";
 
 import {
+    ActivityV1alpha1Api,
     AgentProjectV1alpha1Api,
     AgentRunV1alpha1Api,
     AgentSessionV1alpha1Api,
@@ -26,6 +27,7 @@ import {
     CaptchaV1alpha1Api,
     CatalogEntryV1alpha1Api,
     ConfigMapV1alpha1Api,
+    CreationContentV1alpha1Api,
     DashboardV1alpha1Api,
     DeviceV1alpha1Api,
     LoginV1alpha1Api,
@@ -78,6 +80,7 @@ export function createApiClient(axiosInstance: AxiosInstance = defaultAxiosInsta
     const baseURL = axiosInstance.defaults.baseURL ?? "";
 
     return {
+        activity: new ActivityV1alpha1Api(undefined, baseURL, axiosInstance),
         agentProject: new AgentProjectV1alpha1Api(undefined, baseURL, axiosInstance),
         agentRun: new AgentRunV1alpha1Api(undefined, baseURL, axiosInstance),
         agentSession: new AgentSessionV1alpha1Api(undefined, baseURL, axiosInstance),
@@ -102,6 +105,7 @@ export function createApiClient(axiosInstance: AxiosInstance = defaultAxiosInsta
         captcha: new CaptchaV1alpha1Api(undefined, baseURL, axiosInstance),
         catalogEntry: new CatalogEntryV1alpha1Api(undefined, baseURL, axiosInstance),
         configMap: new ConfigMapV1alpha1Api(undefined, baseURL, axiosInstance),
+        creationContent: new CreationContentV1alpha1Api(undefined, baseURL, axiosInstance),
         dashboard: new DashboardV1alpha1Api(undefined, baseURL, axiosInstance),
         device: new DeviceV1alpha1Api(undefined, baseURL, axiosInstance),
         login: new LoginV1alpha1Api(undefined, baseURL, axiosInstance),

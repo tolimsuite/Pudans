@@ -26,4 +26,5 @@ export interface GenerationTaskStartRequest {
     'runId'?: string;
     'sessionId'?: string;
     'settings'?: { [key: string]: object; };
+    'templateId'?: string;
 }

@@ -30,6 +30,7 @@ export interface GenerationTaskSummary {
     'providerRequestSent'?: boolean;
     'resultAssetIds'?: Array<string>;
     'sessionId'?: string;
+    'templateId'?: string;
     'startedAt'?: string;
     'status'?: GenerationTaskSummaryStatusEnum;
     'workspaceId'?: string;

@@ -22,4 +22,6 @@ export interface TemplateOwnerUpdateRequest {
     'coverAssetId'?: string;
     'prompt'?: string;
     'settings'?: { [key: string]: object; };
+    'operation'?: string;
+    'toolMode'?: string;
 }

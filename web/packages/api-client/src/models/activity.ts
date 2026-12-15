@@ -18,11 +18,13 @@ export interface Activity {
     'coverAssetId'?: string;
     'coverUrl'?: string;
     'createdAt'?: string;
+    'categoryKey'?: string;
     'description'?: string;
     'endsAt'?: string;
     'id'?: string;
     'ownerId'?: string;
     'official'?: boolean;
+    'prizes'?: string;
     'rules'?: string;
     'startsAt'?: string;
     'status'?: string;

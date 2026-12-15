@@ -16,5 +16,4 @@
 
 export interface ContentCategoryRequest {
     'categoryKey'?: string;
-    'visibility'?: string;
 }

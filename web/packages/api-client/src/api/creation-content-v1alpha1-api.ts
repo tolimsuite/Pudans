@@ -36,6 +36,10 @@ import type { TemplateFeed } from '../models';
 // @ts-ignore
 import type { TemplateOwnerUpdateRequest } from '../models';
 // @ts-ignore
+import type { TemplateReviewRequest } from '../models';
+// @ts-ignore
+import type { TemplateUpdateRequest } from '../models';
+// @ts-ignore
 import type { Work } from '../models';
 // @ts-ignore
 import type { WorkPublishRequest } from '../models';
@@ -46,6 +50,47 @@ import type { WorkRenameRequest } from '../models';
  */
 export const CreationContentV1alpha1ApiAxiosParamCreator = function (configuration?: Configuration) {
     return {
+        /**
+         * Approve and publish a submitted template in one atomic operation.
+         * @param {string} name
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        approveAndPublishTemplate: async (name: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'name' is not null or undefined
+            assertParamExists('approveAndPublishTemplate', 'name', name)
+            const localVarPath = `/apis/api.pudans.tolim.cn/v1alpha1/templates/{name}/approve-publish`
+                .replace('{name}', encodeURIComponent(String(name)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication basicAuth required
+            // http basic authentication required
+            setBasicAuthToObject(localVarRequestOptions, configuration)
+
+            // authentication bearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            localVarHeaderParameter['Accept'] = '*/*';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
         /**
          * Approve a template for publication.
          * @param {string} name
@@ -416,7 +461,7 @@ export const CreationContentV1alpha1ApiAxiosParamCreator = function (configurati
             };
         },
         /**
-         * Edit an owned draft or rejected template.
+         * Edit an owned draft, rejected or private template.
          * @param {string} name
          * @param {TemplateOwnerUpdateRequest} templateOwnerUpdateRequest
          * @param {*} [options] Override http request option.
@@ -596,10 +641,15 @@ export const CreationContentV1alpha1ApiAxiosParamCreator = function (configurati
         },
         /**
          * List published public templates with cursor pagination.
+         * @param {string} [q] Case-insensitive search over the template title and summary.
+         * @param {string} [category] Template category key from the template catalog.
+         * @param {string} [mediaType] Media type filter: ALL (default), VIDEO or IMAGE.
+         * @param {string} [cursor] Opaque cursor from nextCursor for the next page.
+         * @param {number} [limit] Maximum number of items (1-100, default 20).
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        getTemplateFeed: async (options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        getTemplateFeed: async (q?: string, category?: string, mediaType?: string, cursor?: string, limit?: number, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             const localVarPath = `/apis/api.pudans.tolim.cn/v1alpha1/templates/-/feed`;
             // use dummy base URL string because the URL constructor only accepts absolute URLs.
             const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
@@ -620,6 +670,27 @@ export const CreationContentV1alpha1ApiAxiosParamCreator = function (configurati
             // http bearer authentication required
             await setBearerAuthToObject(localVarHeaderParameter, configuration)
 
+            if (q !== undefined) {
+                localVarQueryParameter['q'] = q;
+            }
+
+            if (category !== undefined) {
+                localVarQueryParameter['category'] = category;
+            }
+
+            if (mediaType !== undefined) {
+                localVarQueryParameter['mediaType'] = mediaType;
+            }
+
+            if (cursor !== undefined) {
+                localVarQueryParameter['cursor'] = cursor;
+            }
+
+            if (limit !== undefined) {
+                localVarQueryParameter['limit'] = limit;
+            }
+
+            localVarHeaderParameter['Accept'] = '*/*';
 
             setSearchParams(localVarUrlObj, localVarQueryParameter);
             let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
@@ -718,10 +789,16 @@ export const CreationContentV1alpha1ApiAxiosParamCreator = function (configurati
         },
         /**
          * List all templates with cursor pagination for administration.
+         * @param {string} [q] Case-insensitive search over the template title and summary.
+         * @param {string} [category] Template category key from the template catalog.
+         * @param {string} [mediaType] Media type filter: ALL (default), VIDEO or IMAGE.
+         * @param {string} [status] Review status filter: draft, submitted, approved, rejected, published or archived.
+         * @param {string} [cursor] Opaque cursor from nextCursor for the next page.
+         * @param {number} [limit] Maximum number of items (1-100, default 20).
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        listAllTemplates: async (options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        listAllTemplates: async (q?: string, category?: string, mediaType?: string, status?: string, cursor?: string, limit?: number, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             const localVarPath = `/apis/api.pudans.tolim.cn/v1alpha1/templates/-/all`;
             // use dummy base URL string because the URL constructor only accepts absolute URLs.
             const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
@@ -742,6 +819,31 @@ export const CreationContentV1alpha1ApiAxiosParamCreator = function (configurati
             // http bearer authentication required
             await setBearerAuthToObject(localVarHeaderParameter, configuration)
 
+            if (q !== undefined) {
+                localVarQueryParameter['q'] = q;
+            }
+
+            if (category !== undefined) {
+                localVarQueryParameter['category'] = category;
+            }
+
+            if (mediaType !== undefined) {
+                localVarQueryParameter['mediaType'] = mediaType;
+            }
+
+            if (status !== undefined) {
+                localVarQueryParameter['status'] = status;
+            }
+
+            if (cursor !== undefined) {
+                localVarQueryParameter['cursor'] = cursor;
+            }
+
+            if (limit !== undefined) {
+                localVarQueryParameter['limit'] = limit;
+            }
+
+            localVarHeaderParameter['Accept'] = '*/*';
 
             setSearchParams(localVarUrlObj, localVarQueryParameter);
             let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
@@ -827,10 +929,14 @@ export const CreationContentV1alpha1ApiAxiosParamCreator = function (configurati
         },
         /**
          * List templates owned by the current identity with cursor pagination.
+         * @param {string} [mediaType] Media type filter: ALL (default), VIDEO or IMAGE.
+         * @param {string} [status] Review status filter: draft, submitted, approved, rejected, published or archived.
+         * @param {string} [cursor] Opaque cursor from nextCursor for the next page.
+         * @param {number} [limit] Maximum number of items (1-100, default 20).
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        listOwnedTemplates: async (options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        listOwnedTemplates: async (mediaType?: string, status?: string, cursor?: string, limit?: number, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             const localVarPath = `/apis/api.pudans.tolim.cn/v1alpha1/templates/-/mine`;
             // use dummy base URL string because the URL constructor only accepts absolute URLs.
             const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
@@ -850,6 +956,22 @@ export const CreationContentV1alpha1ApiAxiosParamCreator = function (configurati
             // authentication bearerAuth required
             // http bearer authentication required
             await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            if (mediaType !== undefined) {
+                localVarQueryParameter['mediaType'] = mediaType;
+            }
+
+            if (status !== undefined) {
+                localVarQueryParameter['status'] = status;
+            }
+
+            if (cursor !== undefined) {
+                localVarQueryParameter['cursor'] = cursor;
+            }
+
+            if (limit !== undefined) {
+                localVarQueryParameter['limit'] = limit;
+            }
 
             localVarHeaderParameter['Accept'] = '*/*';
 
@@ -1121,10 +1243,11 @@ export const CreationContentV1alpha1ApiAxiosParamCreator = function (configurati
         /**
          * Reject a template during content review.
          * @param {string} name
+         * @param {TemplateReviewRequest} [templateReviewRequest]
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        rejectTemplate: async (name: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        rejectTemplate: async (name: string, templateReviewRequest?: TemplateReviewRequest, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             // verify required parameter 'name' is not null or undefined
             assertParamExists('rejectTemplate', 'name', name)
             const localVarPath = `/apis/api.pudans.tolim.cn/v1alpha1/templates/{name}/reject`
@@ -1148,11 +1271,13 @@ export const CreationContentV1alpha1ApiAxiosParamCreator = function (configurati
             // http bearer authentication required
             await setBearerAuthToObject(localVarHeaderParameter, configuration)
 
+            localVarHeaderParameter['Content-Type'] = 'application/json';
             localVarHeaderParameter['Accept'] = '*/*';
 
             setSearchParams(localVarUrlObj, localVarQueryParameter);
             let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
             localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(templateReviewRequest, localVarRequestOptions, configuration)
 
             return {
                 url: toPathString(localVarUrlObj),
@@ -1409,7 +1534,7 @@ export const CreationContentV1alpha1ApiAxiosParamCreator = function (configurati
             };
         },
         /**
-         * Submit an owned template draft for review.
+         * Submit an owned draft, rejected or private template for review.
          * @param {string} name
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -1491,7 +1616,7 @@ export const CreationContentV1alpha1ApiAxiosParamCreator = function (configurati
             };
         },
         /**
-         * Unpublish a published template.
+         * Unpublish a published template and return it to an editable private draft.
          * @param {string} name
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -1573,6 +1698,52 @@ export const CreationContentV1alpha1ApiAxiosParamCreator = function (configurati
             };
         },
         /**
+         * Update template content that is not publicly published or archived.
+         * @param {string} name
+         * @param {TemplateUpdateRequest} templateUpdateRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        updateTemplate: async (name: string, templateUpdateRequest: TemplateUpdateRequest, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'name' is not null or undefined
+            assertParamExists('updateTemplate', 'name', name)
+            // verify required parameter 'templateUpdateRequest' is not null or undefined
+            assertParamExists('updateTemplate', 'templateUpdateRequest', templateUpdateRequest)
+            const localVarPath = `/apis/api.pudans.tolim.cn/v1alpha1/templates/{name}`
+                .replace('{name}', encodeURIComponent(String(name)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'PUT', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication basicAuth required
+            // http basic authentication required
+            setBasicAuthToObject(localVarRequestOptions, configuration)
+
+            // authentication bearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+            localVarHeaderParameter['Accept'] = '*/*';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(templateUpdateRequest, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
          * View a public published template or a template owned by the current identity.
          * @param {string} name
          * @param {*} [options] Override http request option.
@@ -1602,6 +1773,7 @@ export const CreationContentV1alpha1ApiAxiosParamCreator = function (configurati
             // http bearer authentication required
             await setBearerAuthToObject(localVarHeaderParameter, configuration)
 
+            localVarHeaderParameter['Accept'] = '*/*';
 
             setSearchParams(localVarUrlObj, localVarQueryParameter);
             let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
@@ -1662,6 +1834,18 @@ export const CreationContentV1alpha1ApiAxiosParamCreator = function (configurati
 export const CreationContentV1alpha1ApiFp = function(configuration?: Configuration) {
     const localVarAxiosParamCreator = CreationContentV1alpha1ApiAxiosParamCreator(configuration)
     return {
+        /**
+         * Approve and publish a submitted template in one atomic operation.
+         * @param {string} name
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async approveAndPublishTemplate(name: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<Template>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.approveAndPublishTemplate(name, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['CreationContentV1alpha1Api.approveAndPublishTemplate']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
         /**
          * Approve a template for publication.
          * @param {string} name
@@ -1771,7 +1955,7 @@ export const CreationContentV1alpha1ApiFp = function(configuration?: Configurati
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * Edit an owned draft or rejected template.
+         * Edit an owned draft, rejected or private template.
          * @param {string} name
          * @param {TemplateOwnerUpdateRequest} templateOwnerUpdateRequest
          * @param {*} [options] Override http request option.
@@ -1823,11 +2007,16 @@ export const CreationContentV1alpha1ApiFp = function(configuration?: Configurati
         },
         /**
          * List published public templates with cursor pagination.
+         * @param {string} [q] Case-insensitive search over the template title and summary.
+         * @param {string} [category] Template category key from the template catalog.
+         * @param {string} [mediaType] Media type filter: ALL (default), VIDEO or IMAGE.
+         * @param {string} [cursor] Opaque cursor from nextCursor for the next page.
+         * @param {number} [limit] Maximum number of items (1-100, default 20).
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async getTemplateFeed(options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<void>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.getTemplateFeed(options);
+        async getTemplateFeed(q?: string, category?: string, mediaType?: string, cursor?: string, limit?: number, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<TemplateFeed>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.getTemplateFeed(q, category, mediaType, cursor, limit, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['CreationContentV1alpha1Api.getTemplateFeed']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
@@ -1859,11 +2048,17 @@ export const CreationContentV1alpha1ApiFp = function(configuration?: Configurati
         },
         /**
          * List all templates with cursor pagination for administration.
+         * @param {string} [q] Case-insensitive search over the template title and summary.
+         * @param {string} [category] Template category key from the template catalog.
+         * @param {string} [mediaType] Media type filter: ALL (default), VIDEO or IMAGE.
+         * @param {string} [status] Review status filter: draft, submitted, approved, rejected, published or archived.
+         * @param {string} [cursor] Opaque cursor from nextCursor for the next page.
+         * @param {number} [limit] Maximum number of items (1-100, default 20).
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async listAllTemplates(options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<void>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.listAllTemplates(options);
+        async listAllTemplates(q?: string, category?: string, mediaType?: string, status?: string, cursor?: string, limit?: number, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<TemplateFeed>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.listAllTemplates(q, category, mediaType, status, cursor, limit, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['CreationContentV1alpha1Api.listAllTemplates']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
@@ -1892,11 +2087,15 @@ export const CreationContentV1alpha1ApiFp = function(configuration?: Configurati
         },
         /**
          * List templates owned by the current identity with cursor pagination.
+         * @param {string} [mediaType] Media type filter: ALL (default), VIDEO or IMAGE.
+         * @param {string} [status] Review status filter: draft, submitted, approved, rejected, published or archived.
+         * @param {string} [cursor] Opaque cursor from nextCursor for the next page.
+         * @param {number} [limit] Maximum number of items (1-100, default 20).
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async listOwnedTemplates(options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<TemplateFeed>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.listOwnedTemplates(options);
+        async listOwnedTemplates(mediaType?: string, status?: string, cursor?: string, limit?: number, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<TemplateFeed>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.listOwnedTemplates(mediaType, status, cursor, limit, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['CreationContentV1alpha1Api.listOwnedTemplates']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
@@ -1978,11 +2177,12 @@ export const CreationContentV1alpha1ApiFp = function(configuration?: Configurati
         /**
          * Reject a template during content review.
          * @param {string} name
+         * @param {TemplateReviewRequest} [templateReviewRequest]
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async rejectTemplate(name: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<Template>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.rejectTemplate(name, options);
+        async rejectTemplate(name: string, templateReviewRequest?: TemplateReviewRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<Template>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.rejectTemplate(name, templateReviewRequest, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['CreationContentV1alpha1Api.rejectTemplate']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
@@ -2061,7 +2261,7 @@ export const CreationContentV1alpha1ApiFp = function(configuration?: Configurati
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * Submit an owned template draft for review.
+         * Submit an owned draft, rejected or private template for review.
          * @param {string} name
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -2085,7 +2285,7 @@ export const CreationContentV1alpha1ApiFp = function(configuration?: Configurati
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * Unpublish a published template.
+         * Unpublish a published template and return it to an editable private draft.
          * @param {string} name
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -2109,12 +2309,25 @@ export const CreationContentV1alpha1ApiFp = function(configuration?: Configurati
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
+         * Update template content that is not publicly published or archived.
+         * @param {string} name
+         * @param {TemplateUpdateRequest} templateUpdateRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async updateTemplate(name: string, templateUpdateRequest: TemplateUpdateRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<Template>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.updateTemplate(name, templateUpdateRequest, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['CreationContentV1alpha1Api.updateTemplate']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
          * View a public published template or a template owned by the current identity.
          * @param {string} name
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async viewTemplate(name: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<void>> {
+        async viewTemplate(name: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<Template>> {
             const localVarAxiosArgs = await localVarAxiosParamCreator.viewTemplate(name, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['CreationContentV1alpha1Api.viewTemplate']?.[localVarOperationServerIndex]?.url;
@@ -2141,6 +2354,15 @@ export const CreationContentV1alpha1ApiFp = function(configuration?: Configurati
 export const CreationContentV1alpha1ApiFactory = function (configuration?: Configuration, basePath?: string, axios?: AxiosInstance) {
     const localVarFp = CreationContentV1alpha1ApiFp(configuration)
     return {
+        /**
+         * Approve and publish a submitted template in one atomic operation.
+         * @param {CreationContentV1alpha1ApiApproveAndPublishTemplateRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        approveAndPublishTemplate(requestParameters: CreationContentV1alpha1ApiApproveAndPublishTemplateRequest, options?: RawAxiosRequestConfig): AxiosPromise<Template> {
+            return localVarFp.approveAndPublishTemplate(requestParameters.name, options).then((request) => request(axios, basePath));
+        },
         /**
          * Approve a template for publication.
          * @param {CreationContentV1alpha1ApiApproveTemplateRequest} requestParameters Request parameters.
@@ -2223,7 +2445,7 @@ export const CreationContentV1alpha1ApiFactory = function (configuration?: Confi
             return localVarFp.deleteWork(requestParameters.name, options).then((request) => request(axios, basePath));
         },
         /**
-         * Edit an owned draft or rejected template.
+         * Edit an owned draft, rejected or private template.
          * @param {CreationContentV1alpha1ApiEditOwnedTemplateRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -2259,11 +2481,12 @@ export const CreationContentV1alpha1ApiFactory = function (configuration?: Confi
         },
         /**
          * List published public templates with cursor pagination.
+         * @param {CreationContentV1alpha1ApiGetTemplateFeedRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        getTemplateFeed(options?: RawAxiosRequestConfig): AxiosPromise<void> {
-            return localVarFp.getTemplateFeed(options).then((request) => request(axios, basePath));
+        getTemplateFeed(requestParameters: CreationContentV1alpha1ApiGetTemplateFeedRequest = {}, options?: RawAxiosRequestConfig): AxiosPromise<TemplateFeed> {
+            return localVarFp.getTemplateFeed(requestParameters.q, requestParameters.category, requestParameters.mediaType, requestParameters.cursor, requestParameters.limit, options).then((request) => request(axios, basePath));
         },
         /**
          * Get a downscaled thumbnail for a public published work or an owned work.
@@ -2285,11 +2508,12 @@ export const CreationContentV1alpha1ApiFactory = function (configuration?: Confi
         },
         /**
          * List all templates with cursor pagination for administration.
+         * @param {CreationContentV1alpha1ApiListAllTemplatesRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        listAllTemplates(options?: RawAxiosRequestConfig): AxiosPromise<void> {
-            return localVarFp.listAllTemplates(options).then((request) => request(axios, basePath));
+        listAllTemplates(requestParameters: CreationContentV1alpha1ApiListAllTemplatesRequest = {}, options?: RawAxiosRequestConfig): AxiosPromise<TemplateFeed> {
+            return localVarFp.listAllTemplates(requestParameters.q, requestParameters.category, requestParameters.mediaType, requestParameters.status, requestParameters.cursor, requestParameters.limit, options).then((request) => request(axios, basePath));
         },
         /**
          * List all works with cursor pagination for administration.
@@ -2309,11 +2533,12 @@ export const CreationContentV1alpha1ApiFactory = function (configuration?: Confi
         },
         /**
          * List templates owned by the current identity with cursor pagination.
+         * @param {CreationContentV1alpha1ApiListOwnedTemplatesRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        listOwnedTemplates(options?: RawAxiosRequestConfig): AxiosPromise<TemplateFeed> {
-            return localVarFp.listOwnedTemplates(options).then((request) => request(axios, basePath));
+        listOwnedTemplates(requestParameters: CreationContentV1alpha1ApiListOwnedTemplatesRequest = {}, options?: RawAxiosRequestConfig): AxiosPromise<TemplateFeed> {
+            return localVarFp.listOwnedTemplates(requestParameters.mediaType, requestParameters.status, requestParameters.cursor, requestParameters.limit, options).then((request) => request(axios, basePath));
         },
         /**
          * Move a template to an active content category.
@@ -2376,7 +2601,7 @@ export const CreationContentV1alpha1ApiFactory = function (configuration?: Confi
          * @throws {RequiredError}
          */
         rejectTemplate(requestParameters: CreationContentV1alpha1ApiRejectTemplateRequest, options?: RawAxiosRequestConfig): AxiosPromise<Template> {
-            return localVarFp.rejectTemplate(requestParameters.name, options).then((request) => request(axios, basePath));
+            return localVarFp.rejectTemplate(requestParameters.name, requestParameters.templateReviewRequest, options).then((request) => request(axios, basePath));
         },
         /**
          * Reject a work during content review.
@@ -2433,7 +2658,7 @@ export const CreationContentV1alpha1ApiFactory = function (configuration?: Confi
             return localVarFp.shareWork(requestParameters.name, options).then((request) => request(axios, basePath));
         },
         /**
-         * Submit an owned template draft for review.
+         * Submit an owned draft, rejected or private template for review.
          * @param {CreationContentV1alpha1ApiSubmitTemplateRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -2451,7 +2676,7 @@ export const CreationContentV1alpha1ApiFactory = function (configuration?: Confi
             return localVarFp.unpublishOwnWork(requestParameters.name, options).then((request) => request(axios, basePath));
         },
         /**
-         * Unpublish a published template.
+         * Unpublish a published template and return it to an editable private draft.
          * @param {CreationContentV1alpha1ApiUnpublishTemplateRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -2469,12 +2694,21 @@ export const CreationContentV1alpha1ApiFactory = function (configuration?: Confi
             return localVarFp.unpublishWork(requestParameters.name, options).then((request) => request(axios, basePath));
         },
         /**
+         * Update template content that is not publicly published or archived.
+         * @param {CreationContentV1alpha1ApiUpdateTemplateRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        updateTemplate(requestParameters: CreationContentV1alpha1ApiUpdateTemplateRequest, options?: RawAxiosRequestConfig): AxiosPromise<Template> {
+            return localVarFp.updateTemplate(requestParameters.name, requestParameters.templateUpdateRequest, options).then((request) => request(axios, basePath));
+        },
+        /**
          * View a public published template or a template owned by the current identity.
          * @param {CreationContentV1alpha1ApiViewTemplateRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        viewTemplate(requestParameters: CreationContentV1alpha1ApiViewTemplateRequest, options?: RawAxiosRequestConfig): AxiosPromise<void> {
+        viewTemplate(requestParameters: CreationContentV1alpha1ApiViewTemplateRequest, options?: RawAxiosRequestConfig): AxiosPromise<Template> {
             return localVarFp.viewTemplate(requestParameters.name, options).then((request) => request(axios, basePath));
         },
         /**
@@ -2488,6 +2722,13 @@ export const CreationContentV1alpha1ApiFactory = function (configuration?: Confi
         },
     };
 };
+
+/**
+ * Request parameters for approveAndPublishTemplate operation in CreationContentV1alpha1Api.
+ */
+export interface CreationContentV1alpha1ApiApproveAndPublishTemplateRequest {
+    readonly name: string
+}
 
 /**
  * Request parameters for approveTemplate operation in CreationContentV1alpha1Api.
@@ -2594,6 +2835,36 @@ export interface CreationContentV1alpha1ApiGetExploreFeedRequest {
 }
 
 /**
+ * Request parameters for getTemplateFeed operation in CreationContentV1alpha1Api.
+ */
+export interface CreationContentV1alpha1ApiGetTemplateFeedRequest {
+    /**
+     * Case-insensitive search over the template title and summary.
+     */
+    readonly q?: string
+
+    /**
+     * Template category key from the template catalog.
+     */
+    readonly category?: string
+
+    /**
+     * Media type filter: ALL (default), VIDEO or IMAGE.
+     */
+    readonly mediaType?: string
+
+    /**
+     * Opaque cursor from nextCursor for the next page.
+     */
+    readonly cursor?: string
+
+    /**
+     * Maximum number of items (1-100, default 20).
+     */
+    readonly limit?: number
+}
+
+/**
  * Request parameters for getWorkThumbnail operation in CreationContentV1alpha1Api.
  */
 export interface CreationContentV1alpha1ApiGetWorkThumbnailRequest {
@@ -2610,6 +2881,66 @@ export interface CreationContentV1alpha1ApiGetWorkThumbnailRequest {
  */
 export interface CreationContentV1alpha1ApiLikeWorkRequest {
     readonly name: string
+}
+
+/**
+ * Request parameters for listAllTemplates operation in CreationContentV1alpha1Api.
+ */
+export interface CreationContentV1alpha1ApiListAllTemplatesRequest {
+    /**
+     * Case-insensitive search over the template title and summary.
+     */
+    readonly q?: string
+
+    /**
+     * Template category key from the template catalog.
+     */
+    readonly category?: string
+
+    /**
+     * Media type filter: ALL (default), VIDEO or IMAGE.
+     */
+    readonly mediaType?: string
+
+    /**
+     * Review status filter: draft, submitted, approved, rejected, published or archived.
+     */
+    readonly status?: string
+
+    /**
+     * Opaque cursor from nextCursor for the next page.
+     */
+    readonly cursor?: string
+
+    /**
+     * Maximum number of items (1-100, default 20).
+     */
+    readonly limit?: number
+}
+
+/**
+ * Request parameters for listOwnedTemplates operation in CreationContentV1alpha1Api.
+ */
+export interface CreationContentV1alpha1ApiListOwnedTemplatesRequest {
+    /**
+     * Media type filter: ALL (default), VIDEO or IMAGE.
+     */
+    readonly mediaType?: string
+
+    /**
+     * Review status filter: draft, submitted, approved, rejected, published or archived.
+     */
+    readonly status?: string
+
+    /**
+     * Opaque cursor from nextCursor for the next page.
+     */
+    readonly cursor?: string
+
+    /**
+     * Maximum number of items (1-100, default 20).
+     */
+    readonly limit?: number
 }
 
 /**
@@ -2663,6 +2994,8 @@ export interface CreationContentV1alpha1ApiPublishWorkRequest {
  */
 export interface CreationContentV1alpha1ApiRejectTemplateRequest {
     readonly name: string
+
+    readonly templateReviewRequest?: TemplateReviewRequest
 }
 
 /**
@@ -2738,6 +3071,15 @@ export interface CreationContentV1alpha1ApiUnpublishWorkRequest {
 }
 
 /**
+ * Request parameters for updateTemplate operation in CreationContentV1alpha1Api.
+ */
+export interface CreationContentV1alpha1ApiUpdateTemplateRequest {
+    readonly name: string
+
+    readonly templateUpdateRequest: TemplateUpdateRequest
+}
+
+/**
  * Request parameters for viewTemplate operation in CreationContentV1alpha1Api.
  */
 export interface CreationContentV1alpha1ApiViewTemplateRequest {
@@ -2755,6 +3097,16 @@ export interface CreationContentV1alpha1ApiViewWorkRequest {
  * CreationContentV1alpha1Api - object-oriented interface
  */
 export class CreationContentV1alpha1Api extends BaseAPI {
+    /**
+     * Approve and publish a submitted template in one atomic operation.
+     * @param {CreationContentV1alpha1ApiApproveAndPublishTemplateRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public approveAndPublishTemplate(requestParameters: CreationContentV1alpha1ApiApproveAndPublishTemplateRequest, options?: RawAxiosRequestConfig) {
+        return CreationContentV1alpha1ApiFp(this.configuration).approveAndPublishTemplate(requestParameters.name, options).then((request) => request(this.axios, this.basePath));
+    }
+
     /**
      * Approve a template for publication.
      * @param {CreationContentV1alpha1ApiApproveTemplateRequest} requestParameters Request parameters.
@@ -2846,7 +3198,7 @@ export class CreationContentV1alpha1Api extends BaseAPI {
     }
 
     /**
-     * Edit an owned draft or rejected template.
+     * Edit an owned draft, rejected or private template.
      * @param {CreationContentV1alpha1ApiEditOwnedTemplateRequest} requestParameters Request parameters.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
@@ -2886,11 +3238,12 @@ export class CreationContentV1alpha1Api extends BaseAPI {
 
     /**
      * List published public templates with cursor pagination.
+     * @param {CreationContentV1alpha1ApiGetTemplateFeedRequest} requestParameters Request parameters.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
      */
-    public getTemplateFeed(options?: RawAxiosRequestConfig) {
-        return CreationContentV1alpha1ApiFp(this.configuration).getTemplateFeed(options).then((request) => request(this.axios, this.basePath));
+    public getTemplateFeed(requestParameters: CreationContentV1alpha1ApiGetTemplateFeedRequest = {}, options?: RawAxiosRequestConfig) {
+        return CreationContentV1alpha1ApiFp(this.configuration).getTemplateFeed(requestParameters.q, requestParameters.category, requestParameters.mediaType, requestParameters.cursor, requestParameters.limit, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -2915,11 +3268,12 @@ export class CreationContentV1alpha1Api extends BaseAPI {
 
     /**
      * List all templates with cursor pagination for administration.
+     * @param {CreationContentV1alpha1ApiListAllTemplatesRequest} requestParameters Request parameters.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
      */
-    public listAllTemplates(options?: RawAxiosRequestConfig) {
-        return CreationContentV1alpha1ApiFp(this.configuration).listAllTemplates(options).then((request) => request(this.axios, this.basePath));
+    public listAllTemplates(requestParameters: CreationContentV1alpha1ApiListAllTemplatesRequest = {}, options?: RawAxiosRequestConfig) {
+        return CreationContentV1alpha1ApiFp(this.configuration).listAllTemplates(requestParameters.q, requestParameters.category, requestParameters.mediaType, requestParameters.status, requestParameters.cursor, requestParameters.limit, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -2942,11 +3296,12 @@ export class CreationContentV1alpha1Api extends BaseAPI {
 
     /**
      * List templates owned by the current identity with cursor pagination.
+     * @param {CreationContentV1alpha1ApiListOwnedTemplatesRequest} requestParameters Request parameters.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
      */
-    public listOwnedTemplates(options?: RawAxiosRequestConfig) {
-        return CreationContentV1alpha1ApiFp(this.configuration).listOwnedTemplates(options).then((request) => request(this.axios, this.basePath));
+    public listOwnedTemplates(requestParameters: CreationContentV1alpha1ApiListOwnedTemplatesRequest = {}, options?: RawAxiosRequestConfig) {
+        return CreationContentV1alpha1ApiFp(this.configuration).listOwnedTemplates(requestParameters.mediaType, requestParameters.status, requestParameters.cursor, requestParameters.limit, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -3016,7 +3371,7 @@ export class CreationContentV1alpha1Api extends BaseAPI {
      * @throws {RequiredError}
      */
     public rejectTemplate(requestParameters: CreationContentV1alpha1ApiRejectTemplateRequest, options?: RawAxiosRequestConfig) {
-        return CreationContentV1alpha1ApiFp(this.configuration).rejectTemplate(requestParameters.name, options).then((request) => request(this.axios, this.basePath));
+        return CreationContentV1alpha1ApiFp(this.configuration).rejectTemplate(requestParameters.name, requestParameters.templateReviewRequest, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -3080,7 +3435,7 @@ export class CreationContentV1alpha1Api extends BaseAPI {
     }
 
     /**
-     * Submit an owned template draft for review.
+     * Submit an owned draft, rejected or private template for review.
      * @param {CreationContentV1alpha1ApiSubmitTemplateRequest} requestParameters Request parameters.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
@@ -3100,7 +3455,7 @@ export class CreationContentV1alpha1Api extends BaseAPI {
     }
 
     /**
-     * Unpublish a published template.
+     * Unpublish a published template and return it to an editable private draft.
      * @param {CreationContentV1alpha1ApiUnpublishTemplateRequest} requestParameters Request parameters.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
@@ -3117,6 +3472,16 @@ export class CreationContentV1alpha1Api extends BaseAPI {
      */
     public unpublishWork(requestParameters: CreationContentV1alpha1ApiUnpublishWorkRequest, options?: RawAxiosRequestConfig) {
         return CreationContentV1alpha1ApiFp(this.configuration).unpublishWork(requestParameters.name, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * Update template content that is not publicly published or archived.
+     * @param {CreationContentV1alpha1ApiUpdateTemplateRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public updateTemplate(requestParameters: CreationContentV1alpha1ApiUpdateTemplateRequest, options?: RawAxiosRequestConfig) {
+        return CreationContentV1alpha1ApiFp(this.configuration).updateTemplate(requestParameters.name, requestParameters.templateUpdateRequest, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**

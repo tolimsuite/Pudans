@@ -75,7 +75,9 @@ configuration.ts
 git_push.sh
 index.ts
 models/active-user.ts
+models/activity-feed.ts
 models/activity-submission-page.ts
+models/activity-submission-request.ts
 models/activity-submission-review-request.ts
 models/activity-submission.ts
 models/activity-upsert-request.ts
@@ -447,6 +449,8 @@ models/temp-role-binding.ts
 models/template-draft-request.ts
 models/template-feed.ts
 models/template-owner-update-request.ts
+models/template-review-request.ts
+models/template-update-request.ts
 models/template.ts
 models/test-mail-request.ts
 models/test-operation.ts
