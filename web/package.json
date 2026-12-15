@@ -15,8 +15,17 @@
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "test:agent-run": "node --experimental-strip-types --test src/modules/_workspace/_index/composables/_conversation-run.test.ts",
+    "test:chat-input": "node --experimental-strip-types --test src/modules/_workspace/_index/components/ai-chat-composer/chat-input-types.test.ts",
+    "test:composer-types": "node --experimental-strip-types --test src/modules/_workspace/_index/components/floating-chat-composer/composer-types.test.ts",
+    "test:template-usage": "node --experimental-strip-types --test src/modules/_workspace/_index/components/floating-chat-composer/composer-template-usage.test.ts",
+    "test:create-catalog": "node --experimental-strip-types --test src/modules/_workspace/_index/modules/create/composables/_create.test.ts",
+    "test:create-showcase": "node --experimental-strip-types --test src/modules/_workspace/_index/modules/create/composables/_showcase-card-groups.test.ts",
+    "test:create-task-notice": "node --experimental-strip-types --test src/modules/_workspace/_index/modules/create/composables/_task-notice.test.ts",
+    "test:work-detail-counters": "node --experimental-strip-types --test src/modules/_workspace/_index/modules/create/composables/_work-detail-counters.test.ts",
+    "test:ai-catalog": "node --experimental-strip-types --test src/modules/_workspace/_console/modules/dans/ai-catalog/composables/_catalog.test.ts",
     "test:failed-tasks": "node --experimental-strip-types --test src/modules/_workspace/_console/modules/dans/creation-failed-tasks/composables/_failed-tasks.test.ts",
     "test:prompt-risk": "node --experimental-strip-types --test src/modules/_workspace/_index/composables/_prompt-risk.test.ts",
+    "test:sudo": "node --experimental-strip-types --experimental-test-module-mocks --test src/modules/_workspace/_console/composables/_sudo.test.ts",
     "test:template-publish-preview": "node --experimental-strip-types --test src/modules/_workspace/_index/modules/create/composables/_template-publish-preview.test.ts",
     "test:task-status": "node --experimental-strip-types --test src/modules/_workspace/_console/modules/dans/creation-tasks/composables/_task-status.test.ts",
     "format": "prettier --write .",
@@ -24,7 +33,7 @@
     "pretypecheck": "npm run build:api-client",
     "typecheck": "next typegen && tsc --noEmit",
     "knip": "knip",
-    "check": "npm run test:agent-run && npm run test:failed-tasks && npm run test:prompt-risk && npm run test:template-publish-preview && npm run test:task-status && npm run lint && npm run typecheck && npm run knip && npm run format:check"
+    "check": "npm run test:agent-run && npm run test:chat-input && npm run test:composer-types && npm run test:template-usage && npm run test:create-catalog && npm run test:create-showcase && npm run test:create-task-notice && npm run test:work-detail-counters && npm run test:ai-catalog && npm run test:failed-tasks && npm run test:prompt-risk && npm run test:sudo && npm run test:template-publish-preview && npm run test:task-status && npm run lint && npm run typecheck && npm run knip && npm run format:check"
   },
   "dependencies": {
     "@ai-sdk/react": "4.0.181",

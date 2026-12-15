@@ -9,10 +9,43 @@ import {
 } from "../../composables/_creation-parameters";
 import type { PromptRiskCheckInput, PromptRiskCheckResult } from "../../composables/_prompt-risk";
 import type { AiChatComposerFeatureKind } from "../ai-chat-composer/chat-input-types";
+import {
+    type ComposerTemplateAudioSettings,
+    type ComposerTemplateUsageStatus,
+    VIDEO_TOOL_MODES,
+    canUseTemplate,
+    composerModelsForToolMode,
+    composerTemplateAudioSettings,
+    composerTemplateBoolean,
+    composerTemplateFrameRole,
+    composerTemplateMediaMode,
+    composerTemplateModelId,
+    composerTemplateNotice,
+    composerTemplateNumber,
+    composerTemplatePrompt,
+    composerTemplateUsageStatus,
+    composerToolModeForTemplate,
+    resolveTemplateUsage,
+} from "./composer-template";
+
+export {
+    type ComposerTemplateUsageStatus,
+    canUseTemplate,
+    composerModelsForToolMode,
+    composerTemplateAudioSettings,
+    composerTemplateBoolean,
+    composerTemplateFrameRole,
+    composerTemplateMediaMode,
+    composerTemplateModelId,
+    composerTemplateNotice,
+    composerTemplateNumber,
+    composerTemplatePrompt,
+    composerTemplateUsageStatus,
+    composerToolModeForTemplate,
+    resolveTemplateUsage,
+};
 
 export type ComposerMediaMode = "audio" | "image" | "video";
-
-const VIDEO_TOOL_MODES = ["text", "reference", "frame", "edit", "motion", "continue"] as const;
 
 const IMAGE_TOOL_MODES = ["default"] as const;
 
@@ -37,14 +70,7 @@ export type ComposerSettingsValue = {
     resolution: string;
 };
 
-export type ComposerAudioSettingsValue = {
-    backgroundPrompt?: string;
-    language?: string;
-    speed: number;
-    voiceId?: string;
-    voiceName?: string;
-    volume: number;
-};
+export type ComposerAudioSettingsValue = ComposerTemplateAudioSettings;
 
 export type ComposerModelValue = string;
 
@@ -64,14 +90,18 @@ export type ComposerModelReference = string | ComposerModelOption | undefined;
 
 export type ComposerTemplatePreset = {
     audioEnabled?: boolean;
+    frameRole?: "first" | "last";
     key: string;
     mediaMode: "image" | "video";
     modelId?: string;
+    operation?: string;
     fallbackNotice?: string;
     notice?: string;
     prompt: string;
-    settings?: Partial<Pick<ComposerSettingsValue, "background" | "duration" | "ratio" | "resolution">>;
+    settings?: Partial<ComposerSettingsValue> & Record<string, unknown>;
     settingsPolicy?: "default" | "safe-fallback";
+    templateId?: string;
+    toolMode?: ComposerToolMode;
 };
 
 export type ComposerSubmission = {
@@ -87,6 +117,7 @@ export type ComposerSubmission = {
     quantity: number;
     requestId?: string;
     settings: ComposerSettingsValue;
+    templateId?: string;
     toolMode: ComposerToolMode;
 };
 
@@ -121,18 +152,6 @@ export function getComposerToolModes(mediaMode: ComposerMediaMode): readonly Com
 
 export function getDefaultComposerToolMode(mediaMode: ComposerMediaMode): ComposerToolMode {
     return mediaMode === "video" ? DEFAULT_COMPOSER_TOOL_MODE : DEFAULT_COMPOSER_IMAGE_TOOL_MODE;
-}
-
-export function composerModelsForToolMode(
-    models: readonly ComposerModelOption[],
-    mediaMode: ComposerMediaMode,
-    toolMode: ComposerToolMode,
-): readonly ComposerModelOption[] {
-    if (mediaMode !== "video" || toolMode === "default") {
-        return models;
-    }
-
-    return models.filter((option) => !option.supportedModes || option.supportedModes.includes(toolMode));
 }
 
 // 优先选中管理员配置的默认模型，缺失时回落到首个可用模型。
