@@ -6,7 +6,7 @@ export { absoluteShareUrl, resolveSiteOrigin } from "@/composables/share";
 
 const API_ROOT = "/apis/api.pudans.tolim.cn/v1alpha1";
 
-export type ShareResourceType = "work" | "generation";
+export type ShareResourceType = "work" | "generation" | "agent-session";
 
 export type ShareCreation = {
     expiresAt: string;
@@ -40,12 +40,22 @@ type PublicShareMedia = {
 export type PublicShare = {
     authorName?: string | null;
     createdAt?: string | null;
+    expiresAt?: string | null;
     kind: string;
-    media: PublicShareMedia;
+    media?: PublicShareMedia | null;
+    messages?: PublicShareMessage[];
     modelName?: string | null;
     parameters?: Record<string, unknown> | null;
     prompt?: string | null;
+    resourceType?: ShareResourceType;
     title: string;
+};
+
+type PublicShareMessage = {
+    createdAt?: string | null;
+    id: string;
+    role: "assistant" | "user";
+    text: string;
 };
 
 export type CreateShareInput = {
@@ -83,10 +93,12 @@ export async function getPublicShare(token: string): Promise<PublicShare> {
 
     return {
         ...response.data,
-        media: {
-            ...response.data.media,
-            url: resolveMediaUrl(response.data.media?.url),
-        },
+        media: response.data.media
+            ? {
+                  ...response.data.media,
+                  url: resolveMediaUrl(response.data.media.url),
+              }
+            : null,
     };
 }
 
