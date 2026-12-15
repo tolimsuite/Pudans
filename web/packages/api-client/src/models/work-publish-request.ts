@@ -21,4 +21,5 @@ export interface WorkPublishRequest {
     'description'?: string;
     'categoryKey'?: string;
     'tags'?: Array<string>;
+    'templateId'?: string;
 }

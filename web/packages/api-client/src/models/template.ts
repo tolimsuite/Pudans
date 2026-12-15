@@ -17,9 +17,12 @@
 export interface Template {
     'coverAssetId'?: string;
     'createdAt'?: string;
+    'categoryKey'?: string;
     'description'?: string;
     'id'?: string;
     'mediaType'?: string;
+    'operation'?: string;
+    'toolMode'?: string;
     'metadata'?: { [key: string]: object; };
     'name'?: string;
     'ownerId'?: string;
@@ -31,6 +34,7 @@ export interface Template {
     'tags'?: Array<string>;
     'title'?: string;
     'updatedAt'?: string;
+    'usageCount'?: number;
     'visibility'?: string;
     'workspaceId'?: string;
 }

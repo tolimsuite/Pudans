@@ -18,6 +18,8 @@ export interface DraftCreateRequest {
     'title'?: string;
     'description'?: string;
     'mediaType'?: string;
+    'operation'?: string;
+    'toolMode'?: string;
     'prompt'?: string;
     'settings'?: { [key: string]: object; };
     'parameterSchema'?: { [key: string]: object; };

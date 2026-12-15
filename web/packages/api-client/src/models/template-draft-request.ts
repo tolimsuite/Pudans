@@ -22,4 +22,5 @@ export interface TemplateDraftRequest {
     'tags'?: Array<string>;
     'parameterSchema'?: { [key: string]: object; };
     'categoryKey'?: string;
+    'visibility'?: string;
 }

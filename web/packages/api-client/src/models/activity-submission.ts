@@ -18,7 +18,11 @@ export interface ActivitySubmission {
     'id'?: string;
     'activityId'?: string;
     'workId'?: string;
+    'workTitle'?: string;
+    'workStatus'?: string;
+    'workCoverAssetId'?: string;
     'ownerId'?: string;
+    'ownerDisplayName'?: string;
     'workspaceId'?: string;
     'status'?: string;
     'reviewNote'?: string;

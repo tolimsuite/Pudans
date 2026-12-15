@@ -24,4 +24,5 @@ export interface ActivityUpsertRequest {
     'official'?: boolean;
     'startsAt'?: string;
     'endsAt'?: string;
+    'prizes'?: string;
 }

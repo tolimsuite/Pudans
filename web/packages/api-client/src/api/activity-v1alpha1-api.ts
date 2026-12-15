@@ -24,9 +24,13 @@ import { BASE_PATH, COLLECTION_FORMATS, type RequestArgs, BaseAPI, RequiredError
 // @ts-ignore
 import type { Activity } from '../models';
 // @ts-ignore
+import type { ActivityFeed } from '../models';
+// @ts-ignore
 import type { ActivitySubmission } from '../models';
 // @ts-ignore
 import type { ActivitySubmissionPage } from '../models';
+// @ts-ignore
+import type { ActivitySubmissionRequest } from '../models';
 // @ts-ignore
 import type { ActivitySubmissionReviewRequest } from '../models';
 // @ts-ignore
@@ -81,8 +85,8 @@ export const ActivityV1alpha1ApiAxiosParamCreator = function (configuration?: Co
         },
         /**
          * Approve a submitted activity work.
-         * @param {string} name
-         * @param {string} submissionId
+         * @param {string} name Activity identifier.
+         * @param {string} submissionId Submission identifier.
          * @param {ActivitySubmissionReviewRequest} [activitySubmissionReviewRequest]
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -252,10 +256,14 @@ export const ActivityV1alpha1ApiAxiosParamCreator = function (configuration?: Co
         },
         /**
          * List published public activities with cursor pagination.
+         * @param {string} [q] Search title, description or prizes.
+         * @param {string} [category] Content category key.
+         * @param {string} [cursor] Opaque cursor from nextCursor.
+         * @param {number} [limit] Maximum number of items (1-100, default 20).
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        getActivityFeed: async (options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        getActivityFeed: async (q?: string, category?: string, cursor?: string, limit?: number, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             const localVarPath = `/apis/api.pudans.tolim.cn/v1alpha1/activities/-/feed`;
             // use dummy base URL string because the URL constructor only accepts absolute URLs.
             const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
@@ -276,6 +284,23 @@ export const ActivityV1alpha1ApiAxiosParamCreator = function (configuration?: Co
             // http bearer authentication required
             await setBearerAuthToObject(localVarHeaderParameter, configuration)
 
+            if (q !== undefined) {
+                localVarQueryParameter['q'] = q;
+            }
+
+            if (category !== undefined) {
+                localVarQueryParameter['category'] = category;
+            }
+
+            if (cursor !== undefined) {
+                localVarQueryParameter['cursor'] = cursor;
+            }
+
+            if (limit !== undefined) {
+                localVarQueryParameter['limit'] = limit;
+            }
+
+            localVarHeaderParameter['Accept'] = '*/*';
 
             setSearchParams(localVarUrlObj, localVarQueryParameter);
             let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
@@ -288,7 +313,7 @@ export const ActivityV1alpha1ApiAxiosParamCreator = function (configuration?: Co
         },
         /**
          * List the current identity activity submissions.
-         * @param {string} name
+         * @param {string} name Activity identifier.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
@@ -316,6 +341,7 @@ export const ActivityV1alpha1ApiAxiosParamCreator = function (configuration?: Co
             // http bearer authentication required
             await setBearerAuthToObject(localVarHeaderParameter, configuration)
 
+            localVarHeaderParameter['Accept'] = '*/*';
 
             setSearchParams(localVarUrlObj, localVarQueryParameter);
             let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
@@ -364,11 +390,15 @@ export const ActivityV1alpha1ApiAxiosParamCreator = function (configuration?: Co
         },
         /**
          * List all submissions for an activity for administration.
-         * @param {string} name
+         * @param {string} name Activity identifier.
+         * @param {string} [q] Search work title, description or owner.
+         * @param {string} [status] Submission status filter.
+         * @param {string} [cursor] Opaque cursor from nextCursor.
+         * @param {number} [limit] Maximum number of items (1-100, default 20).
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        listActivitySubmissionQueue: async (name: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        listActivitySubmissionQueue: async (name: string, q?: string, status?: string, cursor?: string, limit?: number, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             // verify required parameter 'name' is not null or undefined
             assertParamExists('listActivitySubmissionQueue', 'name', name)
             const localVarPath = `/apis/api.pudans.tolim.cn/v1alpha1/activities/{name}/submission-queue`
@@ -392,6 +422,22 @@ export const ActivityV1alpha1ApiAxiosParamCreator = function (configuration?: Co
             // http bearer authentication required
             await setBearerAuthToObject(localVarHeaderParameter, configuration)
 
+            if (q !== undefined) {
+                localVarQueryParameter['q'] = q;
+            }
+
+            if (status !== undefined) {
+                localVarQueryParameter['status'] = status;
+            }
+
+            if (cursor !== undefined) {
+                localVarQueryParameter['cursor'] = cursor;
+            }
+
+            if (limit !== undefined) {
+                localVarQueryParameter['limit'] = limit;
+            }
+
             localVarHeaderParameter['Accept'] = '*/*';
 
             setSearchParams(localVarUrlObj, localVarQueryParameter);
@@ -405,11 +451,13 @@ export const ActivityV1alpha1ApiAxiosParamCreator = function (configuration?: Co
         },
         /**
          * List publicly published works approved for a visible activity.
-         * @param {string} name
+         * @param {string} name Activity identifier.
+         * @param {string} [cursor] Opaque cursor from nextCursor.
+         * @param {number} [limit] Maximum number of items (1-100, default 20).
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        listActivityWorks: async (name: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        listActivityWorks: async (name: string, cursor?: string, limit?: number, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             // verify required parameter 'name' is not null or undefined
             assertParamExists('listActivityWorks', 'name', name)
             const localVarPath = `/apis/api.pudans.tolim.cn/v1alpha1/activities/{name}/works`
@@ -433,6 +481,14 @@ export const ActivityV1alpha1ApiAxiosParamCreator = function (configuration?: Co
             // http bearer authentication required
             await setBearerAuthToObject(localVarHeaderParameter, configuration)
 
+            if (cursor !== undefined) {
+                localVarQueryParameter['cursor'] = cursor;
+            }
+
+            if (limit !== undefined) {
+                localVarQueryParameter['limit'] = limit;
+            }
+
             localVarHeaderParameter['Accept'] = '*/*';
 
             setSearchParams(localVarUrlObj, localVarQueryParameter);
@@ -446,10 +502,15 @@ export const ActivityV1alpha1ApiAxiosParamCreator = function (configuration?: Co
         },
         /**
          * List all activities with cursor pagination for administration.
+         * @param {string} [q] Search title, description or prizes.
+         * @param {string} [category] Content category key.
+         * @param {string} [status] Activity status filter.
+         * @param {string} [cursor] Opaque cursor from nextCursor.
+         * @param {number} [limit] Maximum number of items (1-100, default 20).
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        listAllActivities: async (options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        listAllActivities: async (q?: string, category?: string, status?: string, cursor?: string, limit?: number, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             const localVarPath = `/apis/api.pudans.tolim.cn/v1alpha1/activities/-/all`;
             // use dummy base URL string because the URL constructor only accepts absolute URLs.
             const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
@@ -470,6 +531,27 @@ export const ActivityV1alpha1ApiAxiosParamCreator = function (configuration?: Co
             // http bearer authentication required
             await setBearerAuthToObject(localVarHeaderParameter, configuration)
 
+            if (q !== undefined) {
+                localVarQueryParameter['q'] = q;
+            }
+
+            if (category !== undefined) {
+                localVarQueryParameter['category'] = category;
+            }
+
+            if (status !== undefined) {
+                localVarQueryParameter['status'] = status;
+            }
+
+            if (cursor !== undefined) {
+                localVarQueryParameter['cursor'] = cursor;
+            }
+
+            if (limit !== undefined) {
+                localVarQueryParameter['limit'] = limit;
+            }
+
+            localVarHeaderParameter['Accept'] = '*/*';
 
             setSearchParams(localVarUrlObj, localVarQueryParameter);
             let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
@@ -600,8 +682,8 @@ export const ActivityV1alpha1ApiAxiosParamCreator = function (configuration?: Co
         },
         /**
          * Reject a submitted activity work.
-         * @param {string} name
-         * @param {string} submissionId
+         * @param {string} name Activity identifier.
+         * @param {string} submissionId Submission identifier.
          * @param {ActivitySubmissionReviewRequest} [activitySubmissionReviewRequest]
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -648,13 +730,16 @@ export const ActivityV1alpha1ApiAxiosParamCreator = function (configuration?: Co
         },
         /**
          * Submit an owned work to a visible activity.
-         * @param {string} name
+         * @param {string} name Activity identifier.
+         * @param {ActivitySubmissionRequest} activitySubmissionRequest
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        submitActivity: async (name: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        submitActivity: async (name: string, activitySubmissionRequest: ActivitySubmissionRequest, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             // verify required parameter 'name' is not null or undefined
             assertParamExists('submitActivity', 'name', name)
+            // verify required parameter 'activitySubmissionRequest' is not null or undefined
+            assertParamExists('submitActivity', 'activitySubmissionRequest', activitySubmissionRequest)
             const localVarPath = `/apis/api.pudans.tolim.cn/v1alpha1/activities/{name}/submissions`
                 .replace('{name}', encodeURIComponent(String(name)));
             // use dummy base URL string because the URL constructor only accepts absolute URLs.
@@ -676,10 +761,13 @@ export const ActivityV1alpha1ApiAxiosParamCreator = function (configuration?: Co
             // http bearer authentication required
             await setBearerAuthToObject(localVarHeaderParameter, configuration)
 
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+            localVarHeaderParameter['Accept'] = '*/*';
 
             setSearchParams(localVarUrlObj, localVarQueryParameter);
             let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
             localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(activitySubmissionRequest, localVarRequestOptions, configuration)
 
             return {
                 url: toPathString(localVarUrlObj),
@@ -775,7 +863,7 @@ export const ActivityV1alpha1ApiAxiosParamCreator = function (configuration?: Co
         },
         /**
          * View a public published activity or an owned activity.
-         * @param {string} name
+         * @param {string} name Activity identifier.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
@@ -803,6 +891,7 @@ export const ActivityV1alpha1ApiAxiosParamCreator = function (configuration?: Co
             // http bearer authentication required
             await setBearerAuthToObject(localVarHeaderParameter, configuration)
 
+            localVarHeaderParameter['Accept'] = '*/*';
 
             setSearchParams(localVarUrlObj, localVarQueryParameter);
             let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
@@ -876,8 +965,8 @@ export const ActivityV1alpha1ApiFp = function(configuration?: Configuration) {
         },
         /**
          * Approve a submitted activity work.
-         * @param {string} name
-         * @param {string} submissionId
+         * @param {string} name Activity identifier.
+         * @param {string} submissionId Submission identifier.
          * @param {ActivitySubmissionReviewRequest} [activitySubmissionReviewRequest]
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -926,22 +1015,26 @@ export const ActivityV1alpha1ApiFp = function(configuration?: Configuration) {
         },
         /**
          * List published public activities with cursor pagination.
+         * @param {string} [q] Search title, description or prizes.
+         * @param {string} [category] Content category key.
+         * @param {string} [cursor] Opaque cursor from nextCursor.
+         * @param {number} [limit] Maximum number of items (1-100, default 20).
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async getActivityFeed(options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<void>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.getActivityFeed(options);
+        async getActivityFeed(q?: string, category?: string, cursor?: string, limit?: number, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<ActivityFeed>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.getActivityFeed(q, category, cursor, limit, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['ActivityV1alpha1Api.getActivityFeed']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
          * List the current identity activity submissions.
-         * @param {string} name
+         * @param {string} name Activity identifier.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async getMyActivitySubmissions(name: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<void>> {
+        async getMyActivitySubmissions(name: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<ActivitySubmissionPage>> {
             const localVarAxiosArgs = await localVarAxiosParamCreator.getMyActivitySubmissions(name, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['ActivityV1alpha1Api.getMyActivitySubmissions']?.[localVarOperationServerIndex]?.url;
@@ -960,35 +1053,46 @@ export const ActivityV1alpha1ApiFp = function(configuration?: Configuration) {
         },
         /**
          * List all submissions for an activity for administration.
-         * @param {string} name
+         * @param {string} name Activity identifier.
+         * @param {string} [q] Search work title, description or owner.
+         * @param {string} [status] Submission status filter.
+         * @param {string} [cursor] Opaque cursor from nextCursor.
+         * @param {number} [limit] Maximum number of items (1-100, default 20).
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async listActivitySubmissionQueue(name: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<ActivitySubmissionPage>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.listActivitySubmissionQueue(name, options);
+        async listActivitySubmissionQueue(name: string, q?: string, status?: string, cursor?: string, limit?: number, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<ActivitySubmissionPage>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.listActivitySubmissionQueue(name, q, status, cursor, limit, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['ActivityV1alpha1Api.listActivitySubmissionQueue']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
          * List publicly published works approved for a visible activity.
-         * @param {string} name
+         * @param {string} name Activity identifier.
+         * @param {string} [cursor] Opaque cursor from nextCursor.
+         * @param {number} [limit] Maximum number of items (1-100, default 20).
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async listActivityWorks(name: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<WorkPage>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.listActivityWorks(name, options);
+        async listActivityWorks(name: string, cursor?: string, limit?: number, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<WorkPage>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.listActivityWorks(name, cursor, limit, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['ActivityV1alpha1Api.listActivityWorks']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
          * List all activities with cursor pagination for administration.
+         * @param {string} [q] Search title, description or prizes.
+         * @param {string} [category] Content category key.
+         * @param {string} [status] Activity status filter.
+         * @param {string} [cursor] Opaque cursor from nextCursor.
+         * @param {number} [limit] Maximum number of items (1-100, default 20).
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async listAllActivities(options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<void>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.listAllActivities(options);
+        async listAllActivities(q?: string, category?: string, status?: string, cursor?: string, limit?: number, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<ActivityFeed>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.listAllActivities(q, category, status, cursor, limit, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['ActivityV1alpha1Api.listAllActivities']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
@@ -1030,8 +1134,8 @@ export const ActivityV1alpha1ApiFp = function(configuration?: Configuration) {
         },
         /**
          * Reject a submitted activity work.
-         * @param {string} name
-         * @param {string} submissionId
+         * @param {string} name Activity identifier.
+         * @param {string} submissionId Submission identifier.
          * @param {ActivitySubmissionReviewRequest} [activitySubmissionReviewRequest]
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -1044,12 +1148,13 @@ export const ActivityV1alpha1ApiFp = function(configuration?: Configuration) {
         },
         /**
          * Submit an owned work to a visible activity.
-         * @param {string} name
+         * @param {string} name Activity identifier.
+         * @param {ActivitySubmissionRequest} activitySubmissionRequest
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async submitActivity(name: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<void>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.submitActivity(name, options);
+        async submitActivity(name: string, activitySubmissionRequest: ActivitySubmissionRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<ActivitySubmission>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.submitActivity(name, activitySubmissionRequest, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['ActivityV1alpha1Api.submitActivity']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
@@ -1081,11 +1186,11 @@ export const ActivityV1alpha1ApiFp = function(configuration?: Configuration) {
         },
         /**
          * View a public published activity or an owned activity.
-         * @param {string} name
+         * @param {string} name Activity identifier.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async viewActivity(name: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<void>> {
+        async viewActivity(name: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<Activity>> {
             const localVarAxiosArgs = await localVarAxiosParamCreator.viewActivity(name, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['ActivityV1alpha1Api.viewActivity']?.[localVarOperationServerIndex]?.url;
@@ -1159,11 +1264,12 @@ export const ActivityV1alpha1ApiFactory = function (configuration?: Configuratio
         },
         /**
          * List published public activities with cursor pagination.
+         * @param {ActivityV1alpha1ApiGetActivityFeedRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        getActivityFeed(options?: RawAxiosRequestConfig): AxiosPromise<void> {
-            return localVarFp.getActivityFeed(options).then((request) => request(axios, basePath));
+        getActivityFeed(requestParameters: ActivityV1alpha1ApiGetActivityFeedRequest = {}, options?: RawAxiosRequestConfig): AxiosPromise<ActivityFeed> {
+            return localVarFp.getActivityFeed(requestParameters.q, requestParameters.category, requestParameters.cursor, requestParameters.limit, options).then((request) => request(axios, basePath));
         },
         /**
          * List the current identity activity submissions.
@@ -1171,7 +1277,7 @@ export const ActivityV1alpha1ApiFactory = function (configuration?: Configuratio
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        getMyActivitySubmissions(requestParameters: ActivityV1alpha1ApiGetMyActivitySubmissionsRequest, options?: RawAxiosRequestConfig): AxiosPromise<void> {
+        getMyActivitySubmissions(requestParameters: ActivityV1alpha1ApiGetMyActivitySubmissionsRequest, options?: RawAxiosRequestConfig): AxiosPromise<ActivitySubmissionPage> {
             return localVarFp.getMyActivitySubmissions(requestParameters.name, options).then((request) => request(axios, basePath));
         },
         /**
@@ -1189,7 +1295,7 @@ export const ActivityV1alpha1ApiFactory = function (configuration?: Configuratio
          * @throws {RequiredError}
          */
         listActivitySubmissionQueue(requestParameters: ActivityV1alpha1ApiListActivitySubmissionQueueRequest, options?: RawAxiosRequestConfig): AxiosPromise<ActivitySubmissionPage> {
-            return localVarFp.listActivitySubmissionQueue(requestParameters.name, options).then((request) => request(axios, basePath));
+            return localVarFp.listActivitySubmissionQueue(requestParameters.name, requestParameters.q, requestParameters.status, requestParameters.cursor, requestParameters.limit, options).then((request) => request(axios, basePath));
         },
         /**
          * List publicly published works approved for a visible activity.
@@ -1198,15 +1304,16 @@ export const ActivityV1alpha1ApiFactory = function (configuration?: Configuratio
          * @throws {RequiredError}
          */
         listActivityWorks(requestParameters: ActivityV1alpha1ApiListActivityWorksRequest, options?: RawAxiosRequestConfig): AxiosPromise<WorkPage> {
-            return localVarFp.listActivityWorks(requestParameters.name, options).then((request) => request(axios, basePath));
+            return localVarFp.listActivityWorks(requestParameters.name, requestParameters.cursor, requestParameters.limit, options).then((request) => request(axios, basePath));
         },
         /**
          * List all activities with cursor pagination for administration.
+         * @param {ActivityV1alpha1ApiListAllActivitiesRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        listAllActivities(options?: RawAxiosRequestConfig): AxiosPromise<void> {
-            return localVarFp.listAllActivities(options).then((request) => request(axios, basePath));
+        listAllActivities(requestParameters: ActivityV1alpha1ApiListAllActivitiesRequest = {}, options?: RawAxiosRequestConfig): AxiosPromise<ActivityFeed> {
+            return localVarFp.listAllActivities(requestParameters.q, requestParameters.category, requestParameters.status, requestParameters.cursor, requestParameters.limit, options).then((request) => request(axios, basePath));
         },
         /**
          * List subjects across the platform for administration.
@@ -1249,8 +1356,8 @@ export const ActivityV1alpha1ApiFactory = function (configuration?: Configuratio
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        submitActivity(requestParameters: ActivityV1alpha1ApiSubmitActivityRequest, options?: RawAxiosRequestConfig): AxiosPromise<void> {
-            return localVarFp.submitActivity(requestParameters.name, options).then((request) => request(axios, basePath));
+        submitActivity(requestParameters: ActivityV1alpha1ApiSubmitActivityRequest, options?: RawAxiosRequestConfig): AxiosPromise<ActivitySubmission> {
+            return localVarFp.submitActivity(requestParameters.name, requestParameters.activitySubmissionRequest, options).then((request) => request(axios, basePath));
         },
         /**
          * Unpublish a published activity.
@@ -1276,7 +1383,7 @@ export const ActivityV1alpha1ApiFactory = function (configuration?: Configuratio
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        viewActivity(requestParameters: ActivityV1alpha1ApiViewActivityRequest, options?: RawAxiosRequestConfig): AxiosPromise<void> {
+        viewActivity(requestParameters: ActivityV1alpha1ApiViewActivityRequest, options?: RawAxiosRequestConfig): AxiosPromise<Activity> {
             return localVarFp.viewActivity(requestParameters.name, options).then((request) => request(axios, basePath));
         },
         /**
@@ -1302,8 +1409,14 @@ export interface ActivityV1alpha1ApiApproveActivityRequest {
  * Request parameters for approveActivitySubmission operation in ActivityV1alpha1Api.
  */
 export interface ActivityV1alpha1ApiApproveActivitySubmissionRequest {
+    /**
+     * Activity identifier.
+     */
     readonly name: string
 
+    /**
+     * Submission identifier.
+     */
     readonly submissionId: string
 
     readonly activitySubmissionReviewRequest?: ActivitySubmissionReviewRequest
@@ -1331,9 +1444,37 @@ export interface ActivityV1alpha1ApiFollowCreatorRequest {
 }
 
 /**
+ * Request parameters for getActivityFeed operation in ActivityV1alpha1Api.
+ */
+export interface ActivityV1alpha1ApiGetActivityFeedRequest {
+    /**
+     * Search title, description or prizes.
+     */
+    readonly q?: string
+
+    /**
+     * Content category key.
+     */
+    readonly category?: string
+
+    /**
+     * Opaque cursor from nextCursor.
+     */
+    readonly cursor?: string
+
+    /**
+     * Maximum number of items (1-100, default 20).
+     */
+    readonly limit?: number
+}
+
+/**
  * Request parameters for getMyActivitySubmissions operation in ActivityV1alpha1Api.
  */
 export interface ActivityV1alpha1ApiGetMyActivitySubmissionsRequest {
+    /**
+     * Activity identifier.
+     */
     readonly name: string
 }
 
@@ -1341,14 +1482,80 @@ export interface ActivityV1alpha1ApiGetMyActivitySubmissionsRequest {
  * Request parameters for listActivitySubmissionQueue operation in ActivityV1alpha1Api.
  */
 export interface ActivityV1alpha1ApiListActivitySubmissionQueueRequest {
+    /**
+     * Activity identifier.
+     */
     readonly name: string
+
+    /**
+     * Search work title, description or owner.
+     */
+    readonly q?: string
+
+    /**
+     * Submission status filter.
+     */
+    readonly status?: string
+
+    /**
+     * Opaque cursor from nextCursor.
+     */
+    readonly cursor?: string
+
+    /**
+     * Maximum number of items (1-100, default 20).
+     */
+    readonly limit?: number
 }
 
 /**
  * Request parameters for listActivityWorks operation in ActivityV1alpha1Api.
  */
 export interface ActivityV1alpha1ApiListActivityWorksRequest {
+    /**
+     * Activity identifier.
+     */
     readonly name: string
+
+    /**
+     * Opaque cursor from nextCursor.
+     */
+    readonly cursor?: string
+
+    /**
+     * Maximum number of items (1-100, default 20).
+     */
+    readonly limit?: number
+}
+
+/**
+ * Request parameters for listAllActivities operation in ActivityV1alpha1Api.
+ */
+export interface ActivityV1alpha1ApiListAllActivitiesRequest {
+    /**
+     * Search title, description or prizes.
+     */
+    readonly q?: string
+
+    /**
+     * Content category key.
+     */
+    readonly category?: string
+
+    /**
+     * Activity status filter.
+     */
+    readonly status?: string
+
+    /**
+     * Opaque cursor from nextCursor.
+     */
+    readonly cursor?: string
+
+    /**
+     * Maximum number of items (1-100, default 20).
+     */
+    readonly limit?: number
 }
 
 /**
@@ -1369,8 +1576,14 @@ export interface ActivityV1alpha1ApiRejectActivityRequest {
  * Request parameters for rejectActivitySubmission operation in ActivityV1alpha1Api.
  */
 export interface ActivityV1alpha1ApiRejectActivitySubmissionRequest {
+    /**
+     * Activity identifier.
+     */
     readonly name: string
 
+    /**
+     * Submission identifier.
+     */
     readonly submissionId: string
 
     readonly activitySubmissionReviewRequest?: ActivitySubmissionReviewRequest
@@ -1380,7 +1593,12 @@ export interface ActivityV1alpha1ApiRejectActivitySubmissionRequest {
  * Request parameters for submitActivity operation in ActivityV1alpha1Api.
  */
 export interface ActivityV1alpha1ApiSubmitActivityRequest {
+    /**
+     * Activity identifier.
+     */
     readonly name: string
+
+    readonly activitySubmissionRequest: ActivitySubmissionRequest
 }
 
 /**
@@ -1403,6 +1621,9 @@ export interface ActivityV1alpha1ApiUpdateActivityRequest {
  * Request parameters for viewActivity operation in ActivityV1alpha1Api.
  */
 export interface ActivityV1alpha1ApiViewActivityRequest {
+    /**
+     * Activity identifier.
+     */
     readonly name: string
 }
 
@@ -1469,11 +1690,12 @@ export class ActivityV1alpha1Api extends BaseAPI {
 
     /**
      * List published public activities with cursor pagination.
+     * @param {ActivityV1alpha1ApiGetActivityFeedRequest} requestParameters Request parameters.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
      */
-    public getActivityFeed(options?: RawAxiosRequestConfig) {
-        return ActivityV1alpha1ApiFp(this.configuration).getActivityFeed(options).then((request) => request(this.axios, this.basePath));
+    public getActivityFeed(requestParameters: ActivityV1alpha1ApiGetActivityFeedRequest = {}, options?: RawAxiosRequestConfig) {
+        return ActivityV1alpha1ApiFp(this.configuration).getActivityFeed(requestParameters.q, requestParameters.category, requestParameters.cursor, requestParameters.limit, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -1502,7 +1724,7 @@ export class ActivityV1alpha1Api extends BaseAPI {
      * @throws {RequiredError}
      */
     public listActivitySubmissionQueue(requestParameters: ActivityV1alpha1ApiListActivitySubmissionQueueRequest, options?: RawAxiosRequestConfig) {
-        return ActivityV1alpha1ApiFp(this.configuration).listActivitySubmissionQueue(requestParameters.name, options).then((request) => request(this.axios, this.basePath));
+        return ActivityV1alpha1ApiFp(this.configuration).listActivitySubmissionQueue(requestParameters.name, requestParameters.q, requestParameters.status, requestParameters.cursor, requestParameters.limit, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -1512,16 +1734,17 @@ export class ActivityV1alpha1Api extends BaseAPI {
      * @throws {RequiredError}
      */
     public listActivityWorks(requestParameters: ActivityV1alpha1ApiListActivityWorksRequest, options?: RawAxiosRequestConfig) {
-        return ActivityV1alpha1ApiFp(this.configuration).listActivityWorks(requestParameters.name, options).then((request) => request(this.axios, this.basePath));
+        return ActivityV1alpha1ApiFp(this.configuration).listActivityWorks(requestParameters.name, requestParameters.cursor, requestParameters.limit, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
      * List all activities with cursor pagination for administration.
+     * @param {ActivityV1alpha1ApiListAllActivitiesRequest} requestParameters Request parameters.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
      */
-    public listAllActivities(options?: RawAxiosRequestConfig) {
-        return ActivityV1alpha1ApiFp(this.configuration).listAllActivities(options).then((request) => request(this.axios, this.basePath));
+    public listAllActivities(requestParameters: ActivityV1alpha1ApiListAllActivitiesRequest = {}, options?: RawAxiosRequestConfig) {
+        return ActivityV1alpha1ApiFp(this.configuration).listAllActivities(requestParameters.q, requestParameters.category, requestParameters.status, requestParameters.cursor, requestParameters.limit, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -1570,7 +1793,7 @@ export class ActivityV1alpha1Api extends BaseAPI {
      * @throws {RequiredError}
      */
     public submitActivity(requestParameters: ActivityV1alpha1ApiSubmitActivityRequest, options?: RawAxiosRequestConfig) {
-        return ActivityV1alpha1ApiFp(this.configuration).submitActivity(requestParameters.name, options).then((request) => request(this.axios, this.basePath));
+        return ActivityV1alpha1ApiFp(this.configuration).submitActivity(requestParameters.name, requestParameters.activitySubmissionRequest, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
