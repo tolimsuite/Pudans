@@ -191,6 +191,85 @@ tasks.register('validateOpenApiDocs') {
             assert requestSchema?.getAt('$ref')?.endsWith("/${schema}") :
                     "Request schema mismatch for ${suffix}; expected ${schema}"
         }
+        def creationSchemas = parsed['apis_api_v1alpha1.json'].components.schemas
+        def activitySchema = creationSchemas.Activity.properties
+        assert activitySchema.categoryKey != null: 'Activity.categoryKey must be documented'
+        assert activitySchema.official != null: 'Activity.official must be documented'
+        assert activitySchema.coverUrl != null: 'Activity.coverUrl must be documented'
+        assert activitySchema.prizes != null: 'Activity.prizes must be documented'
+        assert creationSchemas.ActivityUpsertRequest.properties.prizes != null:
+                'ActivityUpsertRequest.prizes must be documented'
+        assert creationSchemas.ActivitySubmission.properties.workTitle != null:
+                'ActivitySubmission.workTitle must be documented'
+        assert creationSchemas.ActivitySubmission.properties.workStatus != null:
+                'ActivitySubmission.workStatus must be documented'
+        assert creationSchemas.ActivitySubmission.properties.workCoverAssetId != null:
+                'ActivitySubmission.workCoverAssetId must be documented'
+        assert creationSchemas.ActivitySubmission.properties.ownerDisplayName != null:
+                'ActivitySubmission.ownerDisplayName must be documented'
+        ['/activities/-/feed', '/activities/-/all'].each { suffix ->
+            def operation = parsed['apis_api_v1alpha1.json'].paths
+                    .find { path, value -> path.endsWith(suffix) }?.value?.get
+            assert operation?.responses?.get('200')?.content?.get('*/*')?.schema?.getAt('$ref')
+                    ?.endsWith('/ActivityFeed') : "Activity feed schema mismatch for ${suffix}"
+        }
+        def activityView = parsed['apis_api_v1alpha1.json'].paths
+                .find { path, value -> path.endsWith('/activities/{name}/view') }?.value?.get
+        assert activityView?.responses?.get('200')?.content?.get('*/*')?.schema?.getAt('$ref')
+                ?.endsWith('/Activity') : 'Activity view schema mismatch'
+        def activitySubmission = parsed['apis_api_v1alpha1.json'].paths
+                .find { path, value -> path.endsWith('/activities/{name}/submissions') }?.value?.post
+        assert activitySubmission?.requestBody?.content?.'application/json'?.schema?.getAt('$ref')
+                ?.endsWith('/ActivitySubmissionRequest') : 'Activity submit request schema mismatch'
+        assert activitySubmission?.responses?.get('200')?.content?.get('*/*')?.schema?.getAt('$ref')
+                ?.endsWith('/ActivitySubmission') : 'Activity submit response schema mismatch'
+        def templateSchema = creationSchemas.Template.properties
+        assert templateSchema.categoryKey != null: 'Template.categoryKey must be documented'
+        assert templateSchema.operation != null: 'Template.operation must be documented'
+        assert templateSchema.toolMode != null: 'Template.toolMode must be documented'
+        assert templateSchema.usageCount != null: 'Template.usageCount must be documented'
+        assert creationSchemas.GenerationTaskStartRequest.properties.templateId != null:
+                'GenerationTaskStartRequest.templateId must be documented'
+        assert creationSchemas.GenerationTaskSummary.properties.templateId != null:
+                'GenerationTaskSummary.templateId must be documented'
+        assert creationSchemas.WorkPublishRequest.properties.templateId != null:
+                'WorkPublishRequest.templateId must be documented'
+        assert creationSchemas.DraftCreateRequest.properties.operation != null:
+                'DraftCreateRequest.operation must be documented'
+        assert creationSchemas.DraftCreateRequest.properties.toolMode != null:
+                'DraftCreateRequest.toolMode must be documented'
+        assert creationSchemas.TemplateOwnerUpdateRequest.properties.operation != null:
+                'TemplateOwnerUpdateRequest.operation must be documented'
+        assert creationSchemas.TemplateOwnerUpdateRequest.properties.toolMode != null:
+                'TemplateOwnerUpdateRequest.toolMode must be documented'
+        assert creationSchemas.TemplateUpdateRequest != null:
+                'TemplateUpdateRequest schema is required'
+        assert creationSchemas.TemplateReviewRequest != null:
+                'TemplateReviewRequest schema is required'
+        ['/templates/-/all', '/templates/-/feed', '/templates/-/mine'].each { suffix ->
+            def operation = parsed['apis_api_v1alpha1.json'].paths
+                    .find { path, value -> path.endsWith(suffix) }?.value?.get
+            assert operation?.responses?.get('200')?.content?.get('*/*')?.schema?.getAt('$ref')
+                    ?.endsWith('/TemplateFeed') : "Template feed response schema mismatch for ${suffix}"
+        }
+        def templateView = parsed['apis_api_v1alpha1.json'].paths
+                .find { path, value -> path.endsWith('/templates/{name}/view') }?.value?.get
+        assert templateView?.responses?.get('200')?.content?.get('*/*')?.schema?.getAt('$ref')
+                ?.endsWith('/Template') : 'Template view response schema must be Template'
+        def templateUpdate = parsed['apis_api_v1alpha1.json'].paths
+                .find { path, value -> path.endsWith('/templates/{name}') }?.value?.put
+        assert templateUpdate?.requestBody?.content?.'application/json'?.schema?.getAt('$ref')
+                ?.endsWith('/TemplateUpdateRequest') : 'updateTemplate request schema mismatch'
+        def approveAndPublish = parsed['apis_api_v1alpha1.json'].paths
+                .find { path, value -> path.endsWith('/templates/{name}/approve-publish') }?.value?.post
+        assert approveAndPublish != null: 'API must expose atomic template approve and publish'
+        def templatePathParameters = parsed['apis_api_v1alpha1.json'].paths
+                .findAll { path, value -> path.contains('/templates/{name}') }
+                .values()
+                .collectMany { value -> value.values().findAll { it instanceof Map } }
+                .collectMany { operation -> operation.parameters?.findAll { it.in == 'path' } ?: [] }
+        assert templatePathParameters.every { parameter -> parameter.name == 'name' && parameter.required == true }:
+                'Every /templates/{name} operation must document a required name path parameter'
         assert !paths.any { it.contains('/systemconfigs/') }:
                 'Deprecated /systemconfigs routes must not be published'
     }

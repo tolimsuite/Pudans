@@ -27,8 +27,63 @@
       "get": {
         "description": "List all activities with cursor pagination for administration.",
         "operationId": "listAllActivities",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Search title, description or prizes."
+          },
+          {
+            "name": "category",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Content category key."
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Activity status filter."
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Opaque cursor from nextCursor."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            },
+            "description": "Maximum number of items (1-100, default 20)."
+          }
+        ],
         "responses": {
           "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActivityFeed"
+                }
+              }
+            },
             "description": "Activity feed"
           }
         },
@@ -41,8 +96,54 @@
       "get": {
         "description": "List published public activities with cursor pagination.",
         "operationId": "getActivityFeed",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Search title, description or prizes."
+          },
+          {
+            "name": "category",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Content category key."
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Opaque cursor from nextCursor."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            },
+            "description": "Maximum number of items (1-100, default 20)."
+          }
+        ],
         "responses": {
           "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActivityFeed"
+                }
+              }
+            },
             "description": "Activity feed"
           }
         },
@@ -118,8 +219,36 @@
       "post": {
         "description": "Submit an owned work to a visible activity.",
         "operationId": "submitActivity",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Activity identifier."
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ActivitySubmissionRequest"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActivitySubmission"
+                }
+              }
+            },
             "description": "Activity submission"
           }
         },
@@ -132,8 +261,26 @@
       "get": {
         "description": "List the current identity activity submissions.",
         "operationId": "getMyActivitySubmissions",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Activity identifier."
+          }
+        ],
         "responses": {
           "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActivitySubmissionPage"
+                }
+              }
+            },
             "description": "Activity submissions"
           }
         },
@@ -167,8 +314,26 @@
       "get": {
         "description": "View a public published activity or an owned activity.",
         "operationId": "viewActivity",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Activity identifier."
+          }
+        ],
         "responses": {
           "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/Activity"
+                }
+              }
+            },
             "description": "Activity view"
           }
         },
@@ -4698,11 +4863,11 @@
     },
     "/apis/api.pudans.tolim.cn/v1alpha1/catalogentries/{name}": {
       "delete": {
-        "description": "Delete a catalog entry.",
+        "description": "Disable a catalog entry while keeping historical references.",
         "operationId": "deleteCatalogEntry",
         "responses": {
           "204": {
-            "description": "Catalog entry deleted"
+            "description": "Catalog entry disabled"
           }
         },
         "tags": [
@@ -10314,8 +10479,66 @@
       "get": {
         "description": "List all templates with cursor pagination for administration.",
         "operationId": "listAllTemplates",
+        "parameters": [
+          {
+            "description": "Case-insensitive search over the template title and summary.",
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Template category key from the template catalog.",
+            "in": "query",
+            "name": "category",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Media type filter: ALL (default), VIDEO or IMAGE.",
+            "in": "query",
+            "name": "mediaType",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Review status filter: draft, submitted, approved, rejected, published or archived.",
+            "in": "query",
+            "name": "status",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Opaque cursor from nextCursor for the next page.",
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum number of items (1-100, default 20).",
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          }
+        ],
         "responses": {
           "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/TemplateFeed"
+                }
+              }
+            },
             "description": "Template feed"
           }
         },
@@ -10328,8 +10551,58 @@
       "get": {
         "description": "List published public templates with cursor pagination.",
         "operationId": "getTemplateFeed",
+        "parameters": [
+          {
+            "description": "Case-insensitive search over the template title and summary.",
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Template category key from the template catalog.",
+            "in": "query",
+            "name": "category",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Media type filter: ALL (default), VIDEO or IMAGE.",
+            "in": "query",
+            "name": "mediaType",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Opaque cursor from nextCursor for the next page.",
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum number of items (1-100, default 20).",
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          }
+        ],
         "responses": {
           "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/TemplateFeed"
+                }
+              }
+            },
             "description": "Template feed"
           }
         },
@@ -10342,6 +10615,47 @@
       "post": {
         "description": "Approve a template for publication.",
         "operationId": "approveTemplate",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/Template"
+                }
+              }
+            },
+            "description": "default response"
+          }
+        },
+        "tags": [
+          "CreationContentV1alpha1"
+        ]
+      }
+    },
+    "/apis/api.pudans.tolim.cn/v1alpha1/templates/{name}/approve-publish": {
+      "post": {
+        "description": "Approve and publish a submitted template in one atomic operation.",
+        "operationId": "approveAndPublishTemplate",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "default": {
             "content": {
@@ -10363,6 +10677,16 @@
       "post": {
         "description": "Publish an approved template.",
         "operationId": "publishTemplate",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "default": {
             "content": {
@@ -10384,6 +10708,26 @@
       "post": {
         "description": "Reject a template during content review.",
         "operationId": "rejectTemplate",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TemplateReviewRequest"
+              }
+            }
+          },
+          "required": false
+        },
         "responses": {
           "default": {
             "content": {
@@ -10403,8 +10747,18 @@
     },
     "/apis/api.pudans.tolim.cn/v1alpha1/templates/{name}/unpublish": {
       "post": {
-        "description": "Unpublish a published template.",
+        "description": "Unpublish a published template and return it to an editable private draft.",
         "operationId": "unpublishTemplate",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "default": {
             "content": {
@@ -10426,8 +10780,25 @@
       "get": {
         "description": "View a public published template or a template owned by the current identity.",
         "operationId": "viewTemplate",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/Template"
+                }
+              }
+            },
             "description": "Template view"
           }
         },
@@ -13989,8 +14360,18 @@
     },
     "/apis/api.pudans.tolim.cn/v1alpha1/templates/{name}/edit": {
       "post": {
-        "description": "Edit an owned draft or rejected template.",
+        "description": "Edit an owned draft, rejected or private template.",
         "operationId": "editOwnedTemplate",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -14022,6 +14403,16 @@
       "post": {
         "description": "Archive a non-published template owned by the current identity.",
         "operationId": "archiveOwnedTemplate",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -14041,8 +14432,18 @@
     },
     "/apis/api.pudans.tolim.cn/v1alpha1/templates/{name}/submit": {
       "post": {
-        "description": "Submit an owned template draft for review.",
+        "description": "Submit an owned draft, rejected or private template for review.",
         "operationId": "submitTemplate",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -14064,6 +14465,16 @@
       "post": {
         "description": "Archive a template that is not published.",
         "operationId": "archiveTemplate",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -14085,6 +14496,16 @@
       "put": {
         "description": "Move a template to an active content category.",
         "operationId": "moveTemplateCategory",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -14112,10 +14533,86 @@
         ]
       }
     },
+    "/apis/api.pudans.tolim.cn/v1alpha1/templates/{name}": {
+      "put": {
+        "description": "Update template content that is not publicly published or archived.",
+        "operationId": "updateTemplate",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TemplateUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/Template"
+                }
+              }
+            },
+            "description": "Updated template"
+          }
+        },
+        "tags": [
+          "CreationContentV1alpha1"
+        ]
+      }
+    },
     "/apis/api.pudans.tolim.cn/v1alpha1/templates/-/mine": {
       "get": {
         "description": "List templates owned by the current identity with cursor pagination.",
         "operationId": "listOwnedTemplates",
+        "parameters": [
+          {
+            "description": "Media type filter: ALL (default), VIDEO or IMAGE.",
+            "in": "query",
+            "name": "mediaType",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Review status filter: draft, submitted, approved, rejected, published or archived.",
+            "in": "query",
+            "name": "status",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Opaque cursor from nextCursor for the next page.",
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum number of items (1-100, default 20).",
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -14220,6 +14717,36 @@
       "get": {
         "description": "List publicly published works approved for a visible activity.",
         "operationId": "listActivityWorks",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Activity identifier."
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Opaque cursor from nextCursor."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            },
+            "description": "Maximum number of items (1-100, default 20)."
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -14241,6 +14768,54 @@
       "get": {
         "description": "List all submissions for an activity for administration.",
         "operationId": "listActivitySubmissionQueue",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Activity identifier."
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Search work title, description or owner."
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Submission status filter."
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Opaque cursor from nextCursor."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            },
+            "description": "Maximum number of items (1-100, default 20)."
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -14262,6 +14837,26 @@
       "post": {
         "description": "Approve a submitted activity work.",
         "operationId": "approveActivitySubmission",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Activity identifier."
+          },
+          {
+            "name": "submissionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Submission identifier."
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -14293,6 +14888,26 @@
       "post": {
         "description": "Reject a submitted activity work.",
         "operationId": "rejectActivitySubmission",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Activity identifier."
+          },
+          {
+            "name": "submissionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Submission identifier."
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -15068,6 +15683,9 @@
             "type": "string",
             "format": "date-time"
           },
+          "categoryKey": {
+            "type": "string"
+          },
           "description": {
             "type": "string"
           },
@@ -15084,6 +15702,9 @@
           },
           "official": {
             "type": "boolean"
+          },
+          "prizes": {
+            "type": "string"
           },
           "rules": {
             "type": "string"
@@ -15145,6 +15766,9 @@
             "type": "string",
             "format": "date-time"
           },
+          "categoryKey": {
+            "type": "string"
+          },
           "description": {
             "type": "string"
           },
@@ -15153,6 +15777,12 @@
             "format": "uuid"
           },
           "mediaType": {
+            "type": "string"
+          },
+          "operation": {
+            "type": "string"
+          },
+          "toolMode": {
             "type": "string"
           },
           "metadata": {
@@ -15201,6 +15831,10 @@
           "updatedAt": {
             "type": "string",
             "format": "date-time"
+          },
+          "usageCount": {
+            "type": "integer",
+            "format": "int64"
           },
           "visibility": {
             "type": "string"
@@ -18424,6 +19058,10 @@
             "type": "string",
             "format": "uuid"
           },
+          "templateId": {
+            "type": "string",
+            "format": "uuid"
+          },
           "startedAt": {
             "type": "string",
             "format": "date-time"
@@ -19234,6 +19872,10 @@
             "additionalProperties": {
               "type": "object"
             }
+          },
+          "templateId": {
+            "type": "string",
+            "format": "uuid"
           }
         }
       },
@@ -26609,8 +27251,58 @@
         "properties": {
           "categoryKey": {
             "type": "string"
+          }
+        }
+      },
+      "TemplateUpdateRequest": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string"
           },
-          "visibility": {
+          "description": {
+            "type": "string"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "categoryKey": {
+            "type": "string"
+          },
+          "coverAssetId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "settings": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object"
+            }
+          },
+          "parameterSchema": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object"
+            }
+          },
+          "operation": {
+            "type": "string"
+          },
+          "toolMode": {
+            "type": "string"
+          }
+        }
+      },
+      "TemplateReviewRequest": {
+        "type": "object",
+        "properties": {
+          "reviewNote": {
             "type": "string"
           }
         }
@@ -26625,6 +27317,12 @@
             "type": "string"
           },
           "mediaType": {
+            "type": "string"
+          },
+          "operation": {
+            "type": "string"
+          },
+          "toolMode": {
             "type": "string"
           },
           "prompt": {
@@ -26687,6 +27385,12 @@
             "additionalProperties": {
               "type": "object"
             }
+          },
+          "operation": {
+            "type": "string"
+          },
+          "toolMode": {
+            "type": "string"
           }
         }
       },
@@ -26721,6 +27425,9 @@
           },
           "categoryKey": {
             "type": "string"
+          },
+          "visibility": {
+            "type": "string"
           }
         }
       },
@@ -26731,6 +27438,31 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/Template"
+            }
+          },
+          "nextCursor": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "emptyState": {
+            "type": "string"
+          },
+          "generatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "ActivityFeed": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Activity"
             }
           },
           "nextCursor": {
@@ -26782,6 +27514,9 @@
           "endsAt": {
             "type": "string",
             "format": "date-time"
+          },
+          "prizes": {
+            "type": "string"
           }
         }
       },
@@ -26800,7 +27535,20 @@
             "type": "string",
             "format": "uuid"
           },
+          "workTitle": {
+            "type": "string"
+          },
+          "workStatus": {
+            "type": "string"
+          },
+          "workCoverAssetId": {
+            "type": "string",
+            "format": "uuid"
+          },
           "ownerId": {
+            "type": "string"
+          },
+          "ownerDisplayName": {
             "type": "string"
           },
           "workspaceId": {
@@ -26827,6 +27575,15 @@
           "updatedAt": {
             "type": "string",
             "format": "date-time"
+          }
+        }
+      },
+      "ActivitySubmissionRequest": {
+        "type": "object",
+        "properties": {
+          "workId": {
+            "type": "string",
+            "format": "uuid"
           }
         }
       },
@@ -26909,6 +27666,10 @@
             "items": {
               "type": "string"
             }
+          },
+          "templateId": {
+            "type": "string",
+            "format": "uuid"
           }
         }
       },
