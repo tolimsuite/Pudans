@@ -18,7 +18,10 @@ public record GenerationModelProfile(
         String adaptationStatus,
         Boolean enabled,
         String source,
-        Instant verifiedAt) {
+        Instant verifiedAt,
+        Integer maxConcurrency,
+        Integer rateLimit,
+        Integer timeoutMs) {
 
     public GenerationModelProfile {
         if (modelId == null) {
@@ -33,6 +36,40 @@ public record GenerationModelProfile(
         mediaTypes = mediaTypes == null ? Set.of() : Set.copyOf(mediaTypes);
         supportedModes = supportedModes == null ? Set.of() : Set.copyOf(supportedModes);
         parameterSchema = parameterSchema == null ? Map.of() : Map.copyOf(parameterSchema);
+        maxConcurrency = maxConcurrency == null || maxConcurrency <= 0 ? 1 : maxConcurrency;
+        rateLimit = rateLimit == null || rateLimit < 0 ? null : rateLimit;
+        timeoutMs = timeoutMs == null || timeoutMs <= 0 ? 30_000 : timeoutMs;
+    }
+
+    public GenerationModelProfile(
+            UUID modelId,
+            String provider,
+            String providerModel,
+            UUID channelId,
+            Set<GenerationTask.MediaType> mediaTypes,
+            Set<GenerationTask.Operation> supportedModes,
+            Map<String, Object> parameterSchema,
+            String displayName,
+            String adaptationStatus,
+            Boolean enabled,
+            String source,
+            Instant verifiedAt) {
+        this(
+                modelId,
+                provider,
+                providerModel,
+                channelId,
+                mediaTypes,
+                supportedModes,
+                parameterSchema,
+                displayName,
+                adaptationStatus,
+                enabled,
+                source,
+                verifiedAt,
+                1,
+                null,
+                30_000);
     }
 
     public GenerationModelProfile(
@@ -54,7 +91,10 @@ public record GenerationModelProfile(
                 null,
                 null,
                 null,
-                null);
+                null,
+                1,
+                null,
+                30_000);
     }
 
     public GenerationModelProfile(
@@ -77,7 +117,10 @@ public record GenerationModelProfile(
                 null,
                 null,
                 null,
-                null);
+                null,
+                1,
+                null,
+                30_000);
     }
 
     public Set<GenerationTask.Operation> operations() {

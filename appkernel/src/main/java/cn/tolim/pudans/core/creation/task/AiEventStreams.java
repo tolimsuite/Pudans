@@ -6,6 +6,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Range;
 import org.springframework.data.redis.connection.Limit;
 import org.springframework.data.redis.connection.ReactiveRedisConnectionFactory;
@@ -35,11 +36,26 @@ public class AiEventStreams {
 
     private final ReactiveRedisMessageListenerContainer listenerContainer;
 
+    private final Flux<PublishedEvent> live;
+
+    @Autowired
     public AiEventStreams(
             ReactiveStringRedisTemplate redisTemplate,
             ReactiveRedisConnectionFactory connectionFactory) {
+        this(redisTemplate, new ReactiveRedisMessageListenerContainer(connectionFactory));
+    }
+
+    AiEventStreams(
+            ReactiveStringRedisTemplate redisTemplate,
+            ReactiveRedisMessageListenerContainer listenerContainer) {
         this.redisTemplate = redisTemplate;
-        this.listenerContainer = new ReactiveRedisMessageListenerContainer(connectionFactory);
+        this.listenerContainer = listenerContainer;
+        this.live = Flux.defer(() -> listenerContainer
+                        .receive(ChannelTopic.of(GenerationTaskKeys.EVENT_CHANNEL)))
+                .map(message -> parseEnvelope(message.getMessage()))
+                .filter(Objects::nonNull)
+                .publish()
+                .refCount(1);
     }
 
     public record StoredEvent(String eventId, String payload) {}
@@ -83,10 +99,7 @@ public class AiEventStreams {
 
     // 任意实例都能通过 Pub/Sub 转发本实例写入的事件。
     public Flux<PublishedEvent> live() {
-        return listenerContainer
-                .receive(ChannelTopic.of(GenerationTaskKeys.EVENT_CHANNEL))
-                .map(message -> parseEnvelope(message.getMessage()))
-                .filter(Objects::nonNull);
+        return live;
     }
 
     @PreDestroy

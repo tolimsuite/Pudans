@@ -131,6 +131,9 @@ class AiGenerationModelCatalogTest {
                                     GenerationTask.Operation.TEXT,
                                     GenerationTask.Operation.FRAME);
                     assertThat(profile.parameterSchema()).isEqualTo(VIDEO_SCHEMA);
+                    assertThat(profile.maxConcurrency()).isEqualTo(30);
+                    assertThat(profile.rateLimit()).isEqualTo(300);
+                    assertThat(profile.timeoutMs()).isEqualTo(45000);
                 })
                 .verifyComplete();
     }
@@ -1064,6 +1067,9 @@ class AiGenerationModelCatalogTest {
         channel.setId(CHANNEL_ID);
         channel.setProvider("minimax");
         channel.setStatus("active");
+        channel.setMaxConcurrency(30);
+        channel.setRateLimit(300);
+        channel.setTimeoutMs(45000);
         when(models.findById(model.id())).thenReturn(Mono.just(model));
         when(channelModels.findEnabledRoute(model.id())).thenReturn(Mono.just(channelModel));
         when(channels.findById(CHANNEL_ID)).thenReturn(Mono.just(channel));

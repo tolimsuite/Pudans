@@ -1,9 +1,12 @@
 package cn.tolim.pudans.core.ai.provider;
 
+import cn.tolim.pudans.core.ai.gateway.ProviderHttpException;
+import cn.tolim.pudans.core.ai.gateway.ProviderRetryAfter;
 import cn.tolim.pudans.infra.exception.ApiException;
 import cn.tolim.pudans.infra.properties.AiProperties;
 import java.net.URI;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Map;
 import java.util.function.Function;
 import org.springframework.core.ParameterizedTypeReference;
@@ -269,8 +272,8 @@ public class AiProviderHttp {
                         return response.bodyToFlux(DataBuffer.class);
                     }
                     return response.releaseBody()
-                            .thenMany(Flux.error(new ApiException(
-                                    HttpStatus.BAD_GATEWAY,
+                            .thenMany(Flux.error(upstreamHttpError(
+                                    response,
                                     "ai-provider-request-http-error",
                                     "供应商接口返回 HTTP "
                                             + response.statusCode().value()
@@ -301,8 +304,8 @@ public class AiProviderHttp {
                         return response.bodyToFlux(DataBuffer.class);
                     }
                     return response.releaseBody()
-                            .thenMany(Flux.error(new ApiException(
-                                    HttpStatus.BAD_GATEWAY,
+                            .thenMany(Flux.error(upstreamHttpError(
+                                    response,
                                     "ai-provider-request-http-error",
                                     "供应商接口返回 HTTP "
                                             + response.statusCode().value()
@@ -348,8 +351,8 @@ public class AiProviderHttp {
                         return response.bodyToFlux(DataBuffer.class);
                     }
                     return response.releaseBody()
-                            .thenMany(Flux.error(new ApiException(
-                                    HttpStatus.BAD_GATEWAY,
+                            .thenMany(Flux.error(upstreamHttpError(
+                                    response,
                                     "ai-provider-request-http-error",
                                     "供应商接口返回 HTTP "
                                             + response.statusCode().value()
@@ -401,8 +404,8 @@ public class AiProviderHttp {
                                 new ParameterizedTypeReference<ServerSentEvent<String>>() {});
                     }
                     return response.releaseBody()
-                            .thenMany(Flux.error(new ApiException(
-                                    HttpStatus.BAD_GATEWAY,
+                            .thenMany(Flux.error(upstreamHttpError(
+                                    response,
                                     "ai-provider-request-http-error",
                                     "供应商接口返回 HTTP "
                                             + response.statusCode().value()
@@ -447,8 +450,8 @@ public class AiProviderHttp {
                     if (response.statusCode().is2xxSuccessful()) {
                         return body.apply(response);
                     }
-                    return response.releaseBody().then(Mono.error(new ApiException(
-                            HttpStatus.BAD_GATEWAY,
+                    return response.releaseBody().then(Mono.error(upstreamHttpError(
+                            response,
                             "ai-provider-" + codePrefix + "-http-error",
                             "供应商" + operation + "返回 HTTP " + response.statusCode().value() + "。")));
                 })
@@ -465,6 +468,24 @@ public class AiProviderHttp {
                                 "ai-provider-" + codePrefix + "-timeout",
                                 "供应商" + operation + "请求超时。",
                                 error));
+    }
+
+
+    // 非 2xx 响应保留 Retry-After 头，供上层重试策略按供应商要求退避。
+    private static ApiException upstreamHttpError(
+            ClientResponse response, String code, String message) {
+        return new ProviderHttpException(
+                HttpStatus.BAD_GATEWAY,
+                code,
+                message,
+                ProviderRetryAfter.parse(
+                        response.headers()
+                                .header(HttpHeaders.RETRY_AFTER)
+                                .stream()
+                                .findFirst()
+                                .orElse(null),
+                        Instant.now()),
+                null);
     }
 
     private static String apiKey(Map<String, String> credentials) {

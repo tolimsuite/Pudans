@@ -147,6 +147,26 @@ class GenerationTaskEventsTest {
                 .verifyComplete();
     }
 
+    @Test
+    void doesNotEndARunStreamForAnotherTasksTerminalEvent() {
+        var runId = UUID.randomUUID();
+        var task = task(GenerationTask.Status.QUEUED, runId);
+        var other = task(GenerationTask.Status.SUCCEEDED, runId);
+        when(streams.replay(runId.toString(), null)).thenReturn(Flux.empty());
+        when(streams.live()).thenReturn(Flux.just(new AiEventStreams.PublishedEvent(
+                runId.toString(), "2-0", payload(other, 2, GenerationTaskEvents.TASK_RESULT))));
+        var keepalives = new GenerationTaskEvents(
+                streams, Duration.ofMillis(10), Clock.fixed(NOW, ZoneOffset.UTC));
+
+        StepVerifier.create(keepalives.stream(task, null).take(2).collectList())
+                .assertNext(received -> {
+                    assertThat(received).hasSize(2);
+                    assertThat(received.get(0).type()).isEqualTo(GenerationTaskEvents.TASK_PROGRESS);
+                    assertThat(received.get(1).type()).isEqualTo(GenerationTaskEvents.PING);
+                })
+                .verifyComplete();
+    }
+
     private static String payload(GenerationTask task, long seq, String type) {
         var data = new LinkedHashMap<String, Object>();
         data.put("taskId", task.id());
@@ -161,13 +181,17 @@ class GenerationTaskEventsTest {
     }
 
     private static GenerationTask task(GenerationTask.Status status) {
+        return task(status, UUID.randomUUID());
+    }
+
+    private static GenerationTask task(GenerationTask.Status status, UUID runId) {
         var finishedAt = status.terminal() ? NOW : null;
         return new GenerationTask(
                 UUID.randomUUID(),
                 "alice",
                 "workspace-a",
                 UUID.randomUUID(),
-                UUID.randomUUID(),
+                runId,
                 null,
                 null,
                 GenerationTask.MediaType.IMAGE,

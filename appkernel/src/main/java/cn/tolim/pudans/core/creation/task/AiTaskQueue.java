@@ -3,6 +3,7 @@ package cn.tolim.pudans.core.creation.task;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -16,6 +17,7 @@ import org.springframework.data.redis.connection.stream.StreamOffset;
 import org.springframework.data.redis.connection.stream.StreamReadOptions;
 import org.springframework.data.redis.connection.RedisStreamCommands.XAddOptions;
 import org.springframework.data.redis.core.ReactiveStringRedisTemplate;
+import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
@@ -29,6 +31,38 @@ public class AiTaskQueue {
     private static final long DEAD_MAX_LENGTH = 10_000;
 
     private static final Duration DEAD_TTL = Duration.ofDays(7);
+
+    private static final Duration ENQUEUED_TTL = Duration.ofMinutes(10);
+
+    private static final RedisScript<Long> DEPTH_SCRIPT = RedisScript.of("""
+            local pending = 0
+            local ok, result = pcall(redis.call, 'XPENDING', KEYS[1], ARGV[1])
+            if ok and result then
+              pending = tonumber(result[1]) or 0
+            end
+            local lag = 0
+            local okGroups, groups = pcall(redis.call, 'XINFO', 'GROUPS', KEYS[1])
+            if not okGroups or not groups then
+              groups = {}
+            end
+            for _, group in ipairs(groups) do
+              local name = nil
+              local groupLag = nil
+              local index = 1
+              while index < #group do
+                if group[index] == 'name' then
+                  name = group[index + 1]
+                elseif group[index] == 'lag' then
+                  groupLag = group[index + 1]
+                end
+                index = index + 2
+              end
+              if name == ARGV[1] and groupLag then
+                lag = tonumber(groupLag) or 0
+              end
+            end
+            return pending + lag
+            """, Long.class);
 
     private final ReactiveStringRedisTemplate redisTemplate;
 
@@ -62,7 +96,15 @@ public class AiTaskQueue {
                         GenerationTaskKeys.TASK_QUEUE,
                         content,
                         XAddOptions.maxlen(TASK_MAX_LENGTH).approximateTrimming(true))
-                .map(RecordId::getValue);
+                .flatMap(record -> redisTemplate
+                        .opsForValue()
+                        .set(GenerationTaskKeys.enqueued(taskId), record.getValue(), ENQUEUED_TTL)
+                        .thenReturn(record.getValue()));
+    }
+
+    // 标记任务当前已有未消费消息，恢复扫描据此避免周期性重复入队。
+    public Mono<Boolean> enqueued(UUID taskId) {
+        return redisTemplate.hasKey(GenerationTaskKeys.enqueued(taskId)).defaultIfEmpty(false);
     }
 
     // 阻塞读取由 Redis 负责，线程不执行阻塞 I/O。
@@ -73,10 +115,15 @@ public class AiTaskQueue {
                         Consumer.from(GenerationTaskKeys.TASK_GROUP, consumerName),
                         StreamReadOptions.empty().count(count).block(blockTimeout),
                         StreamOffset.create(GenerationTaskKeys.TASK_QUEUE, ReadOffset.lastConsumed()))
-                .map(this::toMessage);
+                .map(this::toMessage)
+                .concatMap(message -> clearEnqueued(message.taskId()).thenReturn(message));
     }
 
-    public Mono<Void> acknowledge(String recordId) {
+    public Mono<Void> acknowledge(String recordId, UUID taskId) {
+        return ackRecord(recordId).then(clearEnqueued(taskId));
+    }
+
+    private Mono<Void> ackRecord(String recordId) {
         return redisTemplate
                 .opsForStream()
                 .acknowledge(
@@ -84,6 +131,13 @@ public class AiTaskQueue {
                         GenerationTaskKeys.TASK_GROUP,
                         recordId)
                 .then();
+    }
+
+    private Mono<Void> clearEnqueued(UUID taskId) {
+        if (taskId == null) {
+            return Mono.empty();
+        }
+        return redisTemplate.delete(GenerationTaskKeys.enqueued(taskId)).then();
     }
 
     // 死信保留原消息定位信息，随后确认主队列消息。
@@ -100,7 +154,8 @@ public class AiTaskQueue {
                         content,
                         XAddOptions.maxlen(DEAD_MAX_LENGTH).approximateTrimming(true))
                 .flatMap(ignored -> redisTemplate.expire(GenerationTaskKeys.TASK_DEAD_QUEUE, DEAD_TTL))
-                .then(acknowledge(recordId));
+                .then(ackRecord(recordId))
+                .then(clearEnqueued(taskId));
     }
 
     // XCLAIM 重新分配超时 pending 消息，语义与 XAUTOCLAIM 一致。
@@ -128,8 +183,20 @@ public class AiTaskQueue {
                                     consumerName,
                                     minIdle,
                                     ids)
-                            .map(this::toMessage);
+                            .map(this::toMessage)
+                            .concatMap(message -> clearEnqueued(message.taskId()).thenReturn(message));
                 });
+    }
+
+    // 队列深度包含待投递与已投递未确认消息，避免 XLEN 把已确认历史算作积压。
+    public Mono<Long> depth() {
+        return redisTemplate
+                .execute(
+                        DEPTH_SCRIPT,
+                        List.of(GenerationTaskKeys.TASK_QUEUE),
+                        List.of(GenerationTaskKeys.TASK_GROUP))
+                .next()
+                .defaultIfEmpty(0L);
     }
 
     // 容忍无效旧消息，由消费者转入死信。

@@ -101,6 +101,7 @@ public class GenerationTaskEvents {
                 .replay(streamId, lastEventId)
                 .map(this::fromStored)
                 .filter(Objects::nonNull)
+                .filter(event -> belongsToTask(task, event))
                 .collectList()
                 .flatMapMany(replayed -> {
                     Flux<GenerationTaskEvent> prefix = Flux.fromIterable(replayed);
@@ -117,13 +118,22 @@ public class GenerationTaskEvents {
                 .filter(event -> streamId.equals(event.streamId()))
                 .filter(event -> AiEventStreams.isAfter(event.eventId(), lastEventId))
                 .map(this::fromPublished)
-                .filter(Objects::nonNull);
+                .filter(Objects::nonNull)
+                .filter(event -> belongsToTask(task, event));
         Flux<GenerationTaskEvent> merged = Flux.merge(replay, live)
                 .distinct(GenerationTaskEvent::eventId);
         Flux<GenerationTaskEvent> pings = Flux.interval(pingInterval).map(ignored -> ping(task));
         return merged
                 .mergeWith(pings)
                 .takeUntil(event -> terminalType(event.type()));
+    }
+
+    private static boolean belongsToTask(GenerationTask task, GenerationTaskEvent event) {
+        if (event.data() == null) {
+            return false;
+        }
+        var taskId = event.data().get("taskId");
+        return taskId != null && task.id().toString().equals(taskId.toString());
     }
 
     private String fallbackEventId(GenerationTask task) {

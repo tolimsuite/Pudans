@@ -64,6 +64,10 @@ pudans:
   work-dir: ${PUDANS_WORK_DIR:${user.home}/.pudans}
   creation:
     sensitive-retry-guard-ttl: ${PUDANS_SENSITIVE_RETRY_GUARD_TTL:30m}
+    worker-concurrency: ${PUDANS_CREATION_WORKER_CONCURRENCY:30}
+    max-active-tasks-per-user: ${PUDANS_CREATION_MAX_ACTIVE_TASKS_PER_USER:10}
+    recovery-limit: ${PUDANS_CREATION_RECOVERY_LIMIT:200}
+    retry-promote-batch-size: ${PUDANS_CREATION_RETRY_PROMOTE_BATCH_SIZE:100}
   memory:
     reme:
       enabled: ${REME_MEMORY_ENABLED:false}
