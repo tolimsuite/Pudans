@@ -40,7 +40,14 @@ type SubjectCardProps = {
     subject: WorkspaceSubject;
 };
 
-export function SubjectCard({ downloading = false, onArchive, onDownload, onEdit, onQuote, subject }: SubjectCardProps) {
+export function SubjectCard({
+    downloading = false,
+    onArchive,
+    onDownload,
+    onEdit,
+    onQuote,
+    subject,
+}: SubjectCardProps) {
     const avatarQuery = useQuery({
         enabled: Boolean(subject.avatarAssetId),
         queryFn: () => {

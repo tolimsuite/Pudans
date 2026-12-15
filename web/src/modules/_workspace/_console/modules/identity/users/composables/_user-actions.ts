@@ -6,6 +6,7 @@ import { type QueryClient, useMutation, useQueryClient } from "@tanstack/react-q
 import { useMessagePrompt } from "@/hooks/ui/use-message-prompt";
 
 import { consoleErrorMessage } from "../../../../composables/_errors";
+import { SudoCancelledError, withSudoRetry } from "../../../../composables/_sudo";
 import { FEISHU_CONTACTS_QUERY_KEY } from "./_feishu-contacts";
 
 type UserStatusTarget = {
@@ -27,6 +28,8 @@ type UserDataScopes = {
     feishuContacts?: boolean;
     userGroups?: boolean;
 };
+
+type SudoConfirm = (methods: string[]) => Promise<boolean>;
 
 export function invalidateUserData(queryClient: QueryClient, scopes: UserDataScopes = {}) {
     void queryClient.invalidateQueries({ queryKey: ["console", "users"] });
@@ -118,17 +121,26 @@ export function useUpdateUser() {
     });
 }
 
-export function useResetUserPassword() {
+export function useResetUserPassword(confirm: SudoConfirm) {
     const prompt = useMessagePrompt();
     const queryClient = useQueryClient();
 
     return useMutation({
         mutationFn: async ({ name, password }: { name: string; password: string }) =>
-            apiClient.user.changeUserPassword({
-                name,
-                passwordRequest: { password },
-            }),
-        onError: (error) => prompt.error(consoleErrorMessage(error)),
+            withSudoRetry(
+                async () =>
+                    apiClient.user.changeUserPassword({
+                        name,
+                        passwordRequest: { password },
+                    }),
+                confirm,
+            ),
+        onError: (error) => {
+            if (error instanceof SudoCancelledError) {
+                return;
+            }
+            prompt.error(consoleErrorMessage(error));
+        },
         onSuccess: () => {
             invalidateUserData(queryClient);
         },

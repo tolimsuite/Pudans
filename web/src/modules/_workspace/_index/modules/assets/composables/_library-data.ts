@@ -92,6 +92,7 @@ const ASSET_FILE_ACTION_LABELS: Record<string, string> = {
 };
 
 const CONTENT_TYPE_FORMATS: Record<string, string> = {
+    "application/csv": "CSV",
     "application/msword": "DOC",
     "application/pdf": "PDF",
     "application/vnd.ms-excel": "XLS",
@@ -114,8 +115,10 @@ const CONTENT_TYPE_FORMATS: Record<string, string> = {
     "font/ttf": "TTF",
     "font/woff": "WOFF",
     "font/woff2": "WOFF2",
+    "text/csv": "CSV",
     "text/markdown": "MD",
     "text/plain": "TXT",
+    "text/x-markdown": "MD",
 };
 
 const SUBJECT_KIND_LABELS: Record<string, string> = {

@@ -282,7 +282,7 @@ export function SubjectLibrary() {
                                     <SubjectCard
                                         downloading={downloadingSubjectId === subject.id}
                                         key={subject.id}
-                                  onArchive={confirmArchiveSubject}
+                                        onArchive={confirmArchiveSubject}
                                         onDownload={(item) => void downloadSubjectImages(item)}
                                         onEdit={setEditingSubject}
                                         onQuote={(item) => void quoteSubject(item)}
