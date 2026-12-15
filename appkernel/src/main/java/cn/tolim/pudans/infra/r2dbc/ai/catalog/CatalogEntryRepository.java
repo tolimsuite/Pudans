@@ -6,6 +6,7 @@ import static cn.tolim.pudans.infra.r2dbc.ai.AiSqlSupport.instant;
 import static cn.tolim.pudans.infra.r2dbc.ai.AiSqlSupport.utc;
 
 import cn.tolim.pudans.contract.ai.CatalogEntry;
+import cn.tolim.pudans.contract.ai.CatalogKind;
 import cn.tolim.pudans.infra.r2dbc.ai.AiJsonCodec;
 import java.time.Instant;
 import java.time.OffsetDateTime;
@@ -20,11 +21,23 @@ import reactor.core.publisher.Mono;
 @RequiredArgsConstructor
 public class CatalogEntryRepository {
 
+    private static final String EXPLORE_CATEGORY = CatalogKind.EXPLORE_CATEGORY.code();
+
     private static final String COLUMNS = """
             SELECT id, catalog_kind, entry_key, label, description, parent_key, sort_order,
                    enabled, metadata_jsonb::text AS metadata, valid_from, valid_to,
                    created_at, updated_at
               FROM catalog_entries
+            """;
+
+    private static final String REFERENCE_SQL = """
+            SELECT EXISTS (
+                SELECT 1 FROM creation_templates WHERE category_key = :categoryKey
+                UNION ALL
+                SELECT 1 FROM activities WHERE category_key = :categoryKey
+                UNION ALL
+                SELECT 1 FROM works WHERE category_key = :categoryKey
+            ) AS referenced
             """;
 
     private final DatabaseClient databaseClient;
@@ -138,13 +151,6 @@ public class CatalogEntryRepository {
                 "目录项类型与键已存在。");
     }
 
-    public Mono<Void> delete(UUID id) {
-        return databaseClient
-                .sql("DELETE FROM catalog_entries WHERE id = :id")
-                .bind("id", id)
-                .then();
-    }
-
     public Mono<Boolean> existsByKindAndKey(String catalogKind, String entryKey) {
         return databaseClient
                 .sql("""
@@ -155,6 +161,18 @@ public class CatalogEntryRepository {
                 .bind("catalogKind", catalogKind)
                 .bind("entryKey", entryKey)
                 .map((row, metadata) -> row.get(0, Boolean.class))
+                .one()
+                .defaultIfEmpty(false);
+    }
+
+    public Mono<Boolean> isReferenced(String catalogKind, String entryKey) {
+        if (!EXPLORE_CATEGORY.equals(catalogKind)) {
+            return Mono.just(false);
+        }
+        return databaseClient
+                .sql(REFERENCE_SQL)
+                .bind("categoryKey", entryKey)
+                .map((row, metadata) -> Boolean.TRUE.equals(row.get("referenced", Boolean.class)))
                 .one()
                 .defaultIfEmpty(false);
     }

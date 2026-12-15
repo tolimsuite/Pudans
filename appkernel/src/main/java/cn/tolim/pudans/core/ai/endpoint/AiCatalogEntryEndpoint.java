@@ -69,9 +69,9 @@ public class AiCatalogEntryEndpoint implements CustomEndpoint {
                                                 .implementation(CatalogEntryUpdateRequest.class))))
                         .response(responseBuilder().implementation(CatalogEntry.class)))
                 .DELETE("/catalogentries/{name}", this::delete, builder -> builder.operationId("deleteCatalogEntry")
-                        .description("Delete a catalog entry.")
+                        .description("Disable a catalog entry while keeping historical references.")
                         .tag(TAG)
-                        .response(responseBuilder().responseCode("204").description("Catalog entry deleted")))
+                        .response(responseBuilder().responseCode("204").description("Catalog entry disabled")))
                 .build();
     }
 
@@ -113,8 +113,14 @@ public class AiCatalogEntryEndpoint implements CustomEndpoint {
 
     private Mono<ServerResponse> delete(ServerRequest request) {
         var id = id(request);
-        return entries.delete(id)
-                .then(audit(request, "DELETE_CATALOG_ENTRY", id.toString(), Map.of()))
+        return entries
+                .disable(id)
+                .flatMap(entry -> audit(
+                                request,
+                                "DISABLE_CATALOG_ENTRY",
+                                entry.id().toString(),
+                                snapshot(entry))
+                        .thenReturn(entry))
                 .then(ServerResponse.noContent().build());
     }
 

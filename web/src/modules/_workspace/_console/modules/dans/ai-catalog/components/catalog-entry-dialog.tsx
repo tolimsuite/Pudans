@@ -4,7 +4,7 @@ import { useState } from "react";
 
 import { DatePicker, Form, Input, InputNumber, Select, Switch, Textarea } from "tdesign-react";
 
-import { GlobalDialog } from "@/components/ui";
+import { GlobalDialog, confirmGlobalDialog } from "@/components/ui";
 import { useMessagePrompt } from "@/hooks/ui/use-message-prompt";
 import { consoleErrorMessage } from "@/modules/_workspace/_console/composables/_errors";
 import { IdentityDialogFooter } from "@/modules/_workspace/_console/modules/identity/components/identity-dialog-footer";
@@ -17,9 +17,18 @@ import {
     createCatalogEntry,
     updateCatalogEntry,
 } from "../../composables/_dans";
-import { CATALOG_KIND_OPTIONS } from "../composables/_catalog";
+import {
+    CATALOG_ENTRY_LAST_USABLE_NOTICE,
+    CATALOG_ENTRY_RISK_NOTICE,
+    CATALOG_MANAGEABLE_KIND_OPTIONS,
+    catalogDisableActionLabel,
+    catalogEntryState,
+    catalogUpdateShortensValidity,
+    catalogUpdateWouldRemoveLastUsableEntry,
+} from "../composables/_catalog";
 
 type CatalogEntryDialogProps = {
+    entries: readonly CatalogEntry[];
     entry?: CatalogEntry;
     onClose: () => void;
     onSaved: () => void;
@@ -36,8 +45,6 @@ type CatalogEntryForm = {
     validFrom?: string;
     validTo?: string;
 };
-
-const KIND_OPTIONS = CATALOG_KIND_OPTIONS.filter((option) => option.value !== "all");
 
 function timeValue(value?: string | number | Date | null): number {
     if (!value) {
@@ -56,13 +63,13 @@ function EnabledField({ onChange, value }: { onChange?: (value: boolean) => void
     );
 }
 
-export function CatalogEntryDialog({ entry, onClose, onSaved }: CatalogEntryDialogProps) {
+export function CatalogEntryDialog({ entries, entry, onClose, onSaved }: CatalogEntryDialogProps) {
     const prompt = useMessagePrompt();
     const [form] = Form.useForm();
     const [pending, setPending] = useState(false);
     const editing = Boolean(entry);
 
-    const submit = async (values: CatalogEntryForm) => {
+    const persist = async (values: CatalogEntryForm) => {
         const common = {
             description: values.description?.trim() ?? "",
             enabled: values.enabled ?? true,
@@ -97,6 +104,40 @@ export function CatalogEntryDialog({ entry, onClose, onSaved }: CatalogEntryDial
         } finally {
             setPending(false);
         }
+    };
+
+    const submit = async (values: CatalogEntryForm) => {
+        const validFrom = instantValue(values.validFrom);
+        const validTo = instantValue(values.validTo);
+        const nextState = {
+            enabled: values.enabled ?? true,
+            validFrom,
+            validTo,
+        };
+
+        if (entry && catalogUpdateWouldRemoveLastUsableEntry(entries, entry, nextState)) {
+            prompt.warning({ content: CATALOG_ENTRY_LAST_USABLE_NOTICE });
+            return;
+        }
+
+        const disabling = entry ? entry.enabled !== false && !nextState.enabled : false;
+        const leavingActiveWindow = entry
+            ? catalogEntryState(entry) === "active" && catalogEntryState(nextState) !== "active"
+            : false;
+        const expiryShortened = entry ? catalogUpdateShortensValidity(entry, nextState) : false;
+
+        if (disabling || leavingActiveWindow || expiryShortened) {
+            const action = nextState.enabled ? "提前失效" : catalogDisableActionLabel(entry?.catalogKind);
+            confirmGlobalDialog({
+                confirmText: action,
+                content: `${CATALOG_ENTRY_RISK_NOTICE} 确定${action}目录项“${entry?.label ?? entry?.entryKey ?? entry?.id}”吗？`,
+                onConfirm: () => void persist(values),
+                title: `${action}目录项`,
+            });
+            return;
+        }
+
+        await persist(values);
     };
 
     const close = () => {
@@ -151,7 +192,7 @@ export function CatalogEntryDialog({ entry, onClose, onSaved }: CatalogEntryDial
                         <Select
                             disabled={editing}
                             filterable
-                            options={KIND_OPTIONS.map((option) => ({ ...option }))}
+                            options={CATALOG_MANAGEABLE_KIND_OPTIONS.map((option) => ({ ...option }))}
                             placeholder="请选择目录类型"
                         />
                     </Form.FormItem>
