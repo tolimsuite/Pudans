@@ -29,6 +29,7 @@ export function conversationMessageFromLive(run: ConversationLiveRun): Conversat
         contents: run.contents,
         errorMessage: run.errorMessage,
         id: run.id,
+        notice: run.notice,
         outputMessageId: run.outputMessageId,
         role: "assistant",
         status: run.status,
@@ -385,6 +386,43 @@ export function attachmentFileType(
     }
 
     return "doc";
+}
+
+const PREVIEWABLE_ATTACHMENT_EXTENSIONS = new Set(["csv", "docx", "md", "pdf", "txt", "xls", "xlsx"]);
+
+const PREVIEWABLE_ATTACHMENT_CONTENT_TYPES = new Set([
+    "application/csv",
+    "application/pdf",
+    "application/vnd.ms-excel",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "text/csv",
+    "text/markdown",
+    "text/plain",
+    "text/x-markdown",
+]);
+
+export function attachmentSupportsPreview(asset?: {
+    contentType?: string | null;
+    kind?: string | null;
+    name?: string | null;
+}): boolean {
+    if (!asset) {
+        return false;
+    }
+    if (asset.kind === "document") {
+        return true;
+    }
+
+    const name = asset.name?.trim().toLowerCase() ?? "";
+    const extension = name.includes(".") ? name.slice(name.lastIndexOf(".") + 1) : "";
+    if (PREVIEWABLE_ATTACHMENT_EXTENSIONS.has(extension)) {
+        return true;
+    }
+
+    const contentType = asset.contentType?.split(";")[0]?.trim().toLowerCase() ?? "";
+
+    return PREVIEWABLE_ATTACHMENT_CONTENT_TYPES.has(contentType);
 }
 
 function normalizeRole(role: string | undefined): ConversationTimelineMessage["role"] {

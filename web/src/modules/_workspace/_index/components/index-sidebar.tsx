@@ -65,7 +65,7 @@ import {
     renameConversationSession,
     setConversationSessionPinned,
 } from "../composables/_conversation";
-import { useConversationShare } from "../composables/_conversation-share";
+import { ShareDialog } from "../modules/create/components/share-dialog";
 import { groupConversationSessions, sortConversationSessions } from "./conversation/conversation-history";
 import { ConversationProjectDialog } from "./conversation/conversation-project-dialog";
 import { conversationSidebarTime } from "./conversation/conversation-utils";
@@ -80,7 +80,6 @@ const SESSION_TITLE_MAX_LENGTH = 512;
 export function IndexSidebar({ collapsed, isDark, onNavigate }: AppShellSidebarProps) {
     const queryClient = useQueryClient();
     const prompt = useMessagePrompt();
-    const shareConversation = useConversationShare();
     const pathname = usePathname();
     const searchParams = useSearchParams();
     const activePage = resolveIndexPage(
@@ -126,6 +125,7 @@ export function IndexSidebar({ collapsed, isDark, onNavigate }: AppShellSidebarP
     const [pendingSessionId, setPendingSessionId] = useState<string | null>(null);
     const [openMenuSessionId, setOpenMenuSessionId] = useState<string | null>(null);
     const [projectDialogOpen, setProjectDialogOpen] = useState(false);
+    const [shareTarget, setShareTarget] = useState<ConversationSession | null>(null);
     const allSessionsSelected = sessions.length > 0 && sessions.every((session) => selectedSessionIds.has(session.id));
     const selectedSessionCount = selectedSessionIds.size;
     const selectedSessions = sessions.filter((session) => selectedSessionIds.has(session.id));
@@ -284,19 +284,6 @@ export function IndexSidebar({ collapsed, isDark, onNavigate }: AppShellSidebarP
         }
     };
 
-    const shareSession = async (session: ConversationSession) => {
-        if (pendingSessionId) {
-            return;
-        }
-
-        setPendingSessionId(session.id);
-        try {
-            await shareConversation(session.id, session.title?.trim() || "未命名会话");
-        } finally {
-            setPendingSessionId(null);
-        }
-    };
-
     const deleteSession = async (session: ConversationSession) => {
         if (pendingSessionId) {
             return;
@@ -426,7 +413,7 @@ export function IndexSidebar({ collapsed, isDark, onNavigate }: AppShellSidebarP
         } else if (action === "pin") {
             void togglePinnedSession(session);
         } else if (action === "share") {
-            void shareSession(session);
+            setShareTarget(session);
         } else if (action === "multi") {
             beginMultiSelect();
         } else if (action === "delete") {
@@ -879,6 +866,14 @@ export function IndexSidebar({ collapsed, isDark, onNavigate }: AppShellSidebarP
                 onCreated={openCreatedProjectSession}
                 open={projectDialogOpen}
             />
+            {shareTarget ? (
+                <ShareDialog
+                    onClose={() => setShareTarget(null)}
+                    resourceId={shareTarget.id}
+                    resourceType="agent-session"
+                    title={shareTarget.title?.trim() || "未命名会话"}
+                />
+            ) : null}
         </aside>
     );
 }

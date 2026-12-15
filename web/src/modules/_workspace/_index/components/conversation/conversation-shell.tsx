@@ -11,7 +11,7 @@ import { consoleErrorMessage } from "@/modules/_workspace/_console/composables/_
 import { useConsoleSession } from "@/modules/_workspace/_console/composables/_session";
 
 import type { ConversationController } from "../../composables/_conversation-controller";
-import { useConversationShare } from "../../composables/_conversation-share";
+import { ShareDialog } from "../../modules/create/components/share-dialog";
 import { AiChatComposer } from "../ai-chat-composer";
 import type { AiChatComposerRequest } from "../ai-chat-composer/chat-input-types";
 import { ConversationActivityPanel } from "./conversation-activity-panel";
@@ -26,7 +26,6 @@ type ConversationShellProps = {
 
 export function ConversationShell({ controller }: ConversationShellProps) {
     const sessionQuery = useConsoleSession();
-    const shareConversation = useConversationShare();
     // 运行记录保留工作态，从历史入口恢复旧会话时仍显示工作工具栏。
     const composerVariant = controller.composerVariant;
     const viewerName = sessionQuery.data?.username || sessionQuery.data?.displayName || "当前用户";
@@ -35,7 +34,7 @@ export function ConversationShell({ controller }: ConversationShellProps) {
         sessionId: string | null;
     } | null>(null);
     const [dismissedActivity, setDismissedActivity] = useState<string | null>(null);
-    const [sharing, setSharing] = useState(false);
+    const [shareOpen, setShareOpen] = useState(false);
     const latestActivity = controller.latestActivity;
     const activityKey = latestActivity ? activityIdentity(latestActivity) : null;
     const manuallySelectedActivity =
@@ -46,19 +45,6 @@ export function ConversationShell({ controller }: ConversationShellProps) {
         controller.messages.length === 0 ? (controller.messagesError ?? controller.activeSessionError) : undefined;
     const activeTitle =
         controller.activeSession?.title?.trim() || (controller.activeSessionId ? "未命名会话" : "新对话");
-
-    const shareActiveConversation = async () => {
-        if (!controller.activeSessionId || sharing) {
-            return;
-        }
-
-        setSharing(true);
-        try {
-            await shareConversation(controller.activeSessionId, activeTitle);
-        } finally {
-            setSharing(false);
-        }
-    };
 
     const sendPrompt = (prompt: string) => {
         void controller.send({ files: [], prompt }).catch((error: unknown) => {
@@ -132,16 +118,16 @@ export function ConversationShell({ controller }: ConversationShellProps) {
                         running={controller.running}
                         sessionId={controller.activeSessionId}
                     />
-                    <Button
-                        aria-label="分享会话"
-                        className={styles.shareButton}
-                        disabled={!controller.activeSessionId}
-                        icon={<ShareIcon size={18} />}
-                        loading={sharing}
-                        onClick={() => void shareActiveConversation()}
-                        title="分享会话"
-                        variant="text"
-                    />
+                    {controller.activeSession ? (
+                        <Button
+                            aria-label="分享会话"
+                            className={styles.shareButton}
+                            icon={<ShareIcon size={18} />}
+                            onClick={() => setShareOpen(true)}
+                            title="分享会话"
+                            variant="text"
+                        />
+                    ) : null}
                 </div>
             </header>
 
@@ -210,6 +196,14 @@ export function ConversationShell({ controller }: ConversationShellProps) {
                     />
                 ) : null}
             </div>
+            {shareOpen && controller.activeSessionId && controller.activeSession ? (
+                <ShareDialog
+                    onClose={() => setShareOpen(false)}
+                    resourceId={controller.activeSessionId}
+                    resourceType="agent-session"
+                    title={activeTitle}
+                />
+            ) : null}
         </section>
     );
 }

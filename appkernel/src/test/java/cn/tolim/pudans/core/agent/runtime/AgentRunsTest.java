@@ -499,6 +499,33 @@ class AgentRunsTest {
         assertThat(result.errorMessage()).doesNotContain("invalid_request_error", "request_id", "new_sensitive");
     }
 
+    @Test
+    void hidesRunStatusFromAnotherOwner() {
+        var session = session();
+        var run = AgentRunEntity.queued(
+                session.getId(),
+                UUID.randomUUID(),
+                null,
+                null,
+                null,
+                List.of(),
+                OffsetDateTime.now(ZoneOffset.UTC));
+        when(runs.findById(run.getId())).thenReturn(Mono.just(run));
+        when(sessions.require(new RequestIdentity("bob", "workspace-b"), session.getId()))
+                .thenReturn(Mono.error(new ApiException(
+                        org.springframework.http.HttpStatus.NOT_FOUND,
+                        "agent-session-not-found",
+                        "Agent 会话不存在。")));
+
+        StepVerifier.create(service.status(new RequestIdentity("bob", "workspace-b"), run.getId()))
+                .expectErrorSatisfies(error -> assertThat(error)
+                        .isInstanceOfSatisfying(ApiException.class, api -> {
+                            assertThat(api.getStatusCode().value()).isEqualTo(404);
+                            assertThat(api.getCode()).isEqualTo("agent-session-not-found");
+                        }))
+                .verify();
+    }
+
     private static AgentSessionEntity session() {
         return AgentSessionEntity.create(
                 "alice",

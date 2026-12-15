@@ -98,13 +98,17 @@ class AgentRuntimeAuditTest {
     @Test
     void shareAuditRecordsTheSessionWithoutTheLink() {
         var sessionId = UUID.randomUUID();
+        var shareId = UUID.randomUUID();
+        var expiresAt = Instant.parse("2026-12-01T08:00:00Z");
 
-        audits.sessionShared(request, sessionId).block();
+        audits.sessionShared(request, sessionId, shareId, expiresAt).block();
 
         var context = captureContext("SHARE_AGENT_SESSION", "AgentSession", sessionId);
         assertThat(context)
                 .containsEntry("sessionId", sessionId)
-                .containsEntry("mode", "authenticated-deep-link")
+                .containsEntry("shareId", shareId)
+                .containsEntry("expiresAt", expiresAt)
+                .containsEntry("mode", "private-token-share")
                 .doesNotContainKey("path");
     }
 

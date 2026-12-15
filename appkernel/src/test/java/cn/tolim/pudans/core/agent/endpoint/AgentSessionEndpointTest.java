@@ -239,16 +239,18 @@ class AgentSessionEndpointTest {
     }
 
     @Test
-    void sharesASessionAsAnAuthenticatedDeepLink() {
+    void sharesASessionThroughAnExpiringPrivateLink() {
         var sessionId = UUID.randomUUID();
+        var shareId = UUID.randomUUID();
+        var expiresAt = Instant.parse("2026-12-01T08:00:00Z");
         var share = new AgentSessionShare(
-                "/workspace/index?index=conversation&session=" + sessionId + "&active=" + sessionId);
+                shareId, "/s/share-token", expiresAt);
         when(identity.resolve(any())).thenReturn(Mono.just(new RequestIdentity("alice", "workspace-a")));
-        when(sessions.share(any(), any())).thenReturn(Mono.just(share));
-        when(audits.sessionShared(any(), any())).thenReturn(Mono.empty());
+        when(sessions.share(any(), any(), any())).thenReturn(Mono.just(share));
+        when(audits.sessionShared(any(), any(), any(), any())).thenReturn(Mono.empty());
 
         client.post()
-                .uri("/agentsessions/{id}/-/share", sessionId)
+                .uri("/agentsessions/{id}/-/share?ttlHours=24", sessionId)
                 .exchange()
                 .expectStatus()
                 .isOk()
@@ -256,7 +258,11 @@ class AgentSessionEndpointTest {
                 .jsonPath("$.path")
                 .isEqualTo(share.path());
 
-        verify(audits).sessionShared(any(), org.mockito.ArgumentMatchers.eq(sessionId));
+        verify(audits).sessionShared(
+                any(),
+                org.mockito.ArgumentMatchers.eq(sessionId),
+                org.mockito.ArgumentMatchers.eq(shareId),
+                org.mockito.ArgumentMatchers.eq(expiresAt));
     }
 
     private static AgentSession session() {

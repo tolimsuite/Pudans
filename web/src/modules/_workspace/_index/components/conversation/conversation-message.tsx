@@ -163,6 +163,7 @@ export function ConversationMessage({
             {message.status === "error" && message.errorMessage ? (
                 <Alert className={styles.messageAlert} message={message.errorMessage} theme="error" />
             ) : null}
+            {message.notice ? <Alert className={styles.messageAlert} message={message.notice} theme="warning" /> : null}
         </div>
     );
 }

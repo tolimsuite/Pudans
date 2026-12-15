@@ -6,6 +6,7 @@ import cn.tolim.pudans.contract.agent.AgentSession;
 import cn.tolim.pudans.contract.agent.dto.AgentSessionBatchDeleteItem;
 import cn.tolim.pudans.contract.agent.dto.AgentSessionBatchDeleteResult;
 import cn.tolim.pudans.core.audit.AuditLog;
+import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -77,11 +78,14 @@ public class AgentRuntimeAudit {
         return record(request, "BATCH_DELETE_AGENT_SESSIONS", "AgentSession", "batch", context);
     }
 
-    // 分享记录会话标识，链接本身不写入审计。
-    public Mono<Void> sessionShared(ServerRequest request, UUID sessionId) {
+    // 分享记录会话、分享标识与有效期，令牌本身不写入审计。
+    public Mono<Void> sessionShared(
+            ServerRequest request, UUID sessionId, UUID shareId, Instant expiresAt) {
         var context = new LinkedHashMap<String, Object>();
         context.put("sessionId", sessionId);
-        context.put("mode", "authenticated-deep-link");
+        context.put("shareId", shareId);
+        context.put("expiresAt", expiresAt);
+        context.put("mode", "private-token-share");
         return record(request, "SHARE_AGENT_SESSION", "AgentSession", sessionId.toString(), context);
     }
 
