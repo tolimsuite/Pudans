@@ -226,15 +226,32 @@ public final class GenerationParameterSchema {
             GenerationTask.Operation operation,
             Map<String, Object> settings,
             List<String> inputAssetIds) {
+        requireSupportedMode(operation);
+        var values = settings == null ? Map.<String, Object>of() : settings;
+        var inputs = inputAssetIds == null ? 0 : inputAssetIds.size();
+        validateInputs(operation, inputs);
+        validateValues(operation, values);
+    }
+
+    // 模板只描述可复用参数，不携带具体输入素材，因此复用参数校验但跳过输入数量。
+    public Map<String, Object> normalizeAndValidate(
+            GenerationTask.Operation operation, Map<String, Object> settings) {
+        requireSupportedMode(operation);
+        var normalized = normalize(settings);
+        validateValues(operation, normalized);
+        return normalized;
+    }
+
+    private void requireSupportedMode(GenerationTask.Operation operation) {
         if (!supportedModes.contains(operation)) {
             throw new ApiException(
                     HttpStatus.BAD_REQUEST,
                     "generation-model-mode-unsupported",
                     "当前模型不支持所选生成模式。");
         }
-        var values = settings == null ? Map.<String, Object>of() : settings;
-        var inputs = inputAssetIds == null ? 0 : inputAssetIds.size();
-        validateInputs(operation, inputs);
+    }
+
+    private void validateValues(GenerationTask.Operation operation, Map<String, Object> values) {
         for (var key : values.keySet()) {
             if (!parameters.containsKey(key)) {
                 throw new ApiException(

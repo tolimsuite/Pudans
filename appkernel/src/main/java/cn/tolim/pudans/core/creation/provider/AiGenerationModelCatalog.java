@@ -5,6 +5,7 @@ import cn.tolim.pudans.contract.ai.AiModel;
 import cn.tolim.pudans.contract.creation.GenerationTask;
 import cn.tolim.pudans.core.ai.AiSupport;
 import cn.tolim.pudans.infra.exception.ApiException;
+import cn.tolim.pudans.infra.r2dbc.ai.AiChannelEntity;
 import cn.tolim.pudans.infra.r2dbc.ai.AiChannelModelRepository;
 import cn.tolim.pudans.infra.r2dbc.ai.AiChannelRepository;
 import cn.tolim.pudans.infra.r2dbc.ai.AiModelRepository;
@@ -74,8 +75,7 @@ public class AiGenerationModelCatalog implements GenerationModelCatalog {
                                     .map(channel -> profile(
                                             model,
                                             route,
-                                            channel.getId(),
-                                            channel.getProvider(),
+                                            channel,
                                             resolvedMediaTypes)));
                 });
     }
@@ -130,8 +130,7 @@ public class AiGenerationModelCatalog implements GenerationModelCatalog {
     private static GenerationModelProfile profile(
             AiModel model,
             AiChannelModel route,
-            UUID channelId,
-            String provider,
+            AiChannelEntity channel,
             Set<GenerationTask.MediaType> mediaTypes) {
         var schema = declaredSchema(model);
         var modes = new LinkedHashSet<GenerationTask.Operation>();
@@ -140,9 +139,9 @@ public class AiGenerationModelCatalog implements GenerationModelCatalog {
         var metadata = AiSupport.catalogMetadata(model.capabilities());
         return new GenerationModelProfile(
                 model.id(),
-                provider,
+                channel.getProvider(),
                 route.upstreamModelKey(),
-                channelId,
+                channel.getId(),
                 mediaTypes,
                 modes,
                 schema,
@@ -150,7 +149,10 @@ public class AiGenerationModelCatalog implements GenerationModelCatalog {
                 metadata.adaptationStatus(),
                 metadata.enabled(),
                 metadata.source(),
-                metadata.verifiedAt());
+                metadata.verifiedAt(),
+                channel.getMaxConcurrency(),
+                channel.getRateLimit(),
+                channel.getTimeoutMs());
     }
 
     private static Map<String, Object> declaredSchema(AiModel model) {
