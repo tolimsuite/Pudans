@@ -6,6 +6,7 @@ import { GlobalDialog } from "@/components/ui";
 import { PASSWORD_PATTERN } from "@/constants/validation";
 import { useMessagePrompt } from "@/hooks/ui/use-message-prompt";
 
+import { useSudoConfirmation } from "../../../../components/sudo-confirm-dialog";
 import { IdentityDialogFooter } from "../../components/identity-dialog-footer";
 import { useResetUserPassword } from "../composables/_user-actions";
 
@@ -24,7 +25,8 @@ type ResetUserPasswordModalProps = {
 export function ResetUserPasswordModal({ displayName, name, onClose, onSaved }: ResetUserPasswordModalProps) {
     const prompt = useMessagePrompt();
     const [form] = Form.useForm();
-    const resetPassword = useResetUserPassword();
+    const { confirm, dialog: sudoDialog } = useSudoConfirmation();
+    const resetPassword = useResetUserPassword(confirm);
 
     const submit = async () => {
         const values = form.getFieldsValue(true) as ResetPasswordFormValues;
@@ -43,7 +45,7 @@ export function ResetUserPasswordModal({ displayName, name, onClose, onSaved }: 
         }
     };
 
-    return (
+    const resetPasswordDialog = (
         <GlobalDialog
             footer={
                 <IdentityDialogFooter
@@ -99,5 +101,12 @@ export function ResetUserPasswordModal({ displayName, name, onClose, onSaved }: 
                 </Form.FormItem>
             </Form>
         </GlobalDialog>
+    );
+
+    return (
+        <>
+            {resetPasswordDialog}
+            {sudoDialog}
+        </>
     );
 }

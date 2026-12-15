@@ -296,6 +296,8 @@ export async function listStorageFiles(params: {
 export async function createStorageFileDownloadUrl(name: string): Promise<string> {
     const response = await axiosInstance.post<{ url?: string }>(
         `${API_ROOT}/storagefiles/${encodeURIComponent(name)}/download-url`,
+        undefined,
+        { headers: csrfHeaders() },
     );
 
     return response.data.url ?? "";
