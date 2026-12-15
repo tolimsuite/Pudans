@@ -54,6 +54,78 @@
     background: var(--td-bg-color-container);
 }
 
+.transcriptColumn {
+    min-width: 0;
+    padding: 24px;
+    border: 1px solid var(--td-component-stroke);
+    border-radius: 20px;
+    background: var(--td-bg-color-container);
+}
+
+.transcriptList {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    margin-top: 8px;
+}
+
+.transcriptMessage {
+    width: min(720px, 100%);
+    padding: 14px 16px;
+    border-radius: 16px;
+    background: var(--td-bg-color-secondarycontainer);
+}
+
+.transcriptMessageUser {
+    align-self: flex-end;
+    background: color-mix(in srgb, var(--td-brand-color) 10%, var(--td-bg-color-container));
+}
+
+.transcriptMeta {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    color: var(--td-text-color-placeholder);
+    font-size: 12px;
+}
+
+.transcriptMeta strong {
+    color: var(--td-text-color-secondary);
+    font-weight: 600;
+}
+
+.transcriptText {
+    margin: 8px 0 0;
+    color: var(--td-text-color-primary);
+    font-size: 14px;
+    line-height: 24px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.transcriptEmpty {
+    margin: 24px 0;
+    color: var(--td-text-color-secondary);
+    text-align: center;
+}
+
+.sessionInfoTitle {
+    margin: 14px 0 10px;
+    font-size: 20px;
+    line-height: 28px;
+    overflow-wrap: anywhere;
+}
+
+.sessionNotice {
+    margin: 20px 0 0;
+    padding-top: 16px;
+    border-top: 1px solid var(--td-component-stroke);
+    color: var(--td-text-color-placeholder);
+    font-size: 12px;
+    line-height: 20px;
+}
+
 .imageStage {
     position: relative;
     display: block;
@@ -240,6 +312,11 @@
     .mediaColumn {
         min-height: 220px;
         padding: 10px;
+        border-radius: 14px;
+    }
+
+    .transcriptColumn {
+        padding: 18px;
         border-radius: 14px;
     }
 

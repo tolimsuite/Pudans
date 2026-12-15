@@ -53,7 +53,7 @@ public class ShareEndpoint implements CustomEndpoint {
         return SpringdocRouteBuilder.route()
                 .POST("/shares", this::createShare, builder -> builder
                         .operationId("createShare")
-                        .description("Create an expiring private share for an owned work or generation result.")
+                        .description("Create an expiring private share for an owned work, generation result or conversation session.")
                         .tag(TAG)
                         .requestBody(requestBodyBuilder()
                                 .required(true)
@@ -110,14 +110,26 @@ public class ShareEndpoint implements CustomEndpoint {
 
     private Mono<ServerResponse> revokeShare(ServerRequest request) {
         return identity.resolve(request)
-                .flatMap(owner -> shares.revoke(owner, uuidPath(request)))
-                .then(ServerResponse.noContent().build());
+                .flatMap(owner -> {
+                    var shareId = uuidPath(request);
+                    return shares
+                            .revoke(owner, shareId)
+                            .then(audits.record(
+                                    request,
+                                    "REVOKE_SHARE",
+                                    "Share",
+                                    shareId.toString(),
+                                    Map.of("shareId", shareId.toString())))
+                            .then(ServerResponse.noContent().build());
+                });
     }
 
     private Mono<ServerResponse> publicShare(ServerRequest request) {
         return shares
                 .publicView(request.pathVariable("token"), clientIp(request))
-                .flatMap(view -> ServerResponse.ok().bodyValue(view));
+                .flatMap(view -> ServerResponse.ok()
+                        .header(HttpHeaders.CACHE_CONTROL, "no-store")
+                        .bodyValue(view));
     }
 
     private Mono<ServerResponse> publicMedia(ServerRequest request) {

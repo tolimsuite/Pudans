@@ -71,6 +71,10 @@ export function PublicSharePage({ token }: PublicSharePageProps) {
 }
 
 function PublicShareContent({ share }: { share: PublicShare }) {
+    if (share.resourceType === "agent-session") {
+        return <AgentSessionShareContent share={share} />;
+    }
+
     const parameters = publicParameters(share.parameters);
 
     return (
@@ -119,6 +123,68 @@ function PublicShareContent({ share }: { share: PublicShare }) {
                         <strong>{formatDateTime(share.createdAt)}</strong>
                     </p>
                 ) : null}
+            </aside>
+        </div>
+    );
+}
+
+function AgentSessionShareContent({ share }: { share: PublicShare }) {
+    const messages = share.messages ?? [];
+
+    return (
+        <div className={styles.layout}>
+            <section aria-label="分享的会话内容" className={styles.transcriptColumn}>
+                <div className={styles.badgeRow}>
+                    <Tag size="small" theme="primary" variant="light">
+                        会话
+                    </Tag>
+                    <span className={styles.readOnly}>只读分享</span>
+                </div>
+                <h1 className={styles.title}>{share.title}</h1>
+                {share.authorName?.trim() ? <p className={styles.author}>由 {share.authorName.trim()} 分享</p> : null}
+                {messages.length === 0 ? (
+                    <p className={styles.transcriptEmpty}>分享的会话暂无可见消息。</p>
+                ) : (
+                    <div className={styles.transcriptList}>
+                        {messages.map((message) => (
+                            <article
+                                className={`${styles.transcriptMessage} ${
+                                    message.role === "user" ? styles.transcriptMessageUser : ""
+                                }`}
+                                key={message.id}
+                            >
+                                <div className={styles.transcriptMeta}>
+                                    <strong>{message.role === "user" ? "用户" : "Pudans AI"}</strong>
+                                    <span>{formatDateTime(message.createdAt)}</span>
+                                </div>
+                                <p className={styles.transcriptText}>{message.text}</p>
+                            </article>
+                        ))}
+                    </div>
+                )}
+            </section>
+
+            <aside aria-label="分享信息" className={styles.infoColumn}>
+                <div className={styles.badgeRow}>
+                    <Tag size="small" theme="primary" variant="light">
+                        会话分享
+                    </Tag>
+                    <span className={styles.readOnly}>只读</span>
+                </div>
+                <h2 className={styles.sessionInfoTitle}>{share.title}</h2>
+                {share.createdAt ? (
+                    <p className={styles.meta}>
+                        <span>创建时间</span>
+                        <strong>{formatDateTime(share.createdAt)}</strong>
+                    </p>
+                ) : null}
+                {share.expiresAt ? (
+                    <p className={styles.meta}>
+                        <span>链接有效期至</span>
+                        <strong>{formatDateTime(share.expiresAt)}</strong>
+                    </p>
+                ) : null}
+                <p className={styles.sessionNotice}>分享链接过期或撤销后将立即失效，页面不会保留旧内容。</p>
             </aside>
         </div>
     );

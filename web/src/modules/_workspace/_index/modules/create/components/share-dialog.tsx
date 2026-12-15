@@ -141,6 +141,7 @@ export function ShareDialog({ onClose, resourceId, resourceType, title }: ShareD
                                 链接有效
                             </Tag>
                             {displayedExpiresAt ? <span>到期时间：{formatDateTime(displayedExpiresAt)}</span> : null}
+                            {activeShare ? <span>访问 {activeShare.accessCount} 次</span> : null}
                         </div>
                         <div className="text-sm break-all">{shareUrl}</div>
                         <div className="mt-4 flex flex-wrap gap-2">

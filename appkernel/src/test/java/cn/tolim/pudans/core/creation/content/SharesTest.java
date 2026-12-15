@@ -15,9 +15,9 @@ import cn.tolim.pudans.contract.creation.CreationValues;
 import cn.tolim.pudans.contract.creation.GenerationTask;
 import cn.tolim.pudans.contract.creation.Share;
 import cn.tolim.pudans.contract.creation.Work;
-import cn.tolim.pudans.contract.creation.dto.PublicShareView;
 import cn.tolim.pudans.contract.creation.dto.ShareCreateRequest;
 import cn.tolim.pudans.contract.creation.dto.ShareCreation;
+import cn.tolim.pudans.contract.agent.dto.AgentSessionShareMessage;
 import cn.tolim.pudans.contract.storage.StorageFile;
 import cn.tolim.pudans.contract.storage.StorageFileState;
 import cn.tolim.pudans.contract.user.User;
@@ -34,10 +34,15 @@ import cn.tolim.pudans.infra.r2dbc.creation.AssetRepository;
 import cn.tolim.pudans.infra.r2dbc.creation.GenerationTaskStore;
 import cn.tolim.pudans.infra.r2dbc.creation.ShareRepository;
 import cn.tolim.pudans.infra.r2dbc.creation.WorkRepository;
+import cn.tolim.pudans.infra.r2dbc.agent.AgentMessageEntity;
+import cn.tolim.pudans.infra.r2dbc.agent.AgentMessageRepository;
+import cn.tolim.pudans.infra.r2dbc.agent.AgentSessionEntity;
+import cn.tolim.pudans.infra.r2dbc.agent.AgentSessionRepository;
 import cn.tolim.pudans.infra.utils.Digests;
 import cn.tolim.pudans.infra.utils.RequestIdentity;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
@@ -48,6 +53,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.data.domain.PageRequest;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
@@ -74,6 +80,12 @@ class SharesTest {
     GenerationTaskStore tasks;
 
     @Mock
+    AgentSessionRepository agentSessions;
+
+    @Mock
+    AgentMessageRepository agentMessages;
+
+    @Mock
     StorageTransfer storageTransfer;
 
     @Mock
@@ -89,7 +101,17 @@ class SharesTest {
 
     @BeforeEach
     void setUp() {
-        service = new Shares(shares, works, assets, tasks, storageTransfer, models, accounts, limits);
+        service = new Shares(
+                shares,
+                works,
+                assets,
+                tasks,
+                agentSessions,
+                agentMessages,
+                storageTransfer,
+                models,
+                accounts,
+                limits);
         service.setClock(Clock.fixed(NOW, ZoneOffset.UTC));
         lenient().when(limits.check(anyString(), anyString())).thenReturn(Mono.empty());
         lenient().when(accounts.getUser(anyString())).thenReturn(Mono.empty());
@@ -430,6 +452,140 @@ class SharesTest {
 
         StepVerifier.create(service.recordAccess(shareId)).verifyComplete();
         verify(shares).recordAccess(shareId, NOW);
+    }
+
+    @Test
+    void createsAnAgentSessionShareForAnOwnedSession() {
+        var session = agentSession();
+        when(agentSessions.findByIdAndOwnerIdAndWorkspaceId(
+                        session.getId(), "alice", "workspace-a"))
+                .thenReturn(Mono.just(session));
+        when(shares.insert(any(Share.class))).thenAnswer(invocation -> Mono.just(invocation.getArgument(0)));
+
+        StepVerifier.create(service.create(
+                        ALICE, new ShareCreateRequest("agent-session", session.getId(), 24)))
+                .assertNext(created -> {
+                    assertThat(created.id()).isNotNull();
+                    assertThat(created.url()).isEqualTo("/s/" + created.token());
+                    assertThat(created.expiresAt()).isEqualTo(NOW.plusSeconds(24 * 3600));
+                })
+                .verifyComplete();
+
+        verify(shares).insert(org.mockito.ArgumentMatchers.argThat(share ->
+                share.resourceType().equals("agent-session")
+                        && share.resourceId().equals(session.getId())
+                        && share.ownerId().equals("alice")
+                        && share.workspaceId().equals("workspace-a")
+                        && share.tokenHash().length() == 64));
+    }
+
+    @Test
+    void rejectsAnotherUsersAgentSession() {
+        var sessionId = UUID.randomUUID();
+        when(agentSessions.findByIdAndOwnerIdAndWorkspaceId(
+                        sessionId, "alice", "workspace-a"))
+                .thenReturn(Mono.empty());
+
+        StepVerifier.create(service.create(
+                        ALICE, new ShareCreateRequest("agent-session", sessionId, null)))
+                .expectErrorSatisfies(error -> assertThat(error)
+                        .isInstanceOfSatisfying(ApiException.class, api -> {
+                            assertThat(api.getStatusCode().value()).isEqualTo(404);
+                            assertThat(api.getCode()).isEqualTo("share-resource-not-found");
+                        }))
+                .verify();
+    }
+
+    @Test
+    void publicAgentSessionShareReturnsOnlyVisibleTranscript() {
+        var session = agentSession();
+        var share = share(
+                "agent-session",
+                session.getId(),
+                "alice",
+                "workspace-a",
+                NOW.plusSeconds(3600),
+                null);
+        var at = OffsetDateTime.ofInstant(NOW, ZoneOffset.UTC);
+        var summary = AgentMessageEntity.systemSummary(
+                session.getId(),
+                UUID.randomUUID(),
+                Map.of("type", "summary", "text", "system-secret"),
+                Map.of(),
+                at);
+        var assistant = AgentMessageEntity.assistantMessage(
+                session.getId(),
+                UUID.randomUUID(),
+                Map.of(
+                        "blocks",
+                        List.of(
+                                Map.of("type", "text", "text", "回答"),
+                                Map.of(
+                                        "type",
+                                        "toolcall",
+                                        "toolCallId",
+                                        "tool-1",
+                                        "toolName",
+                                        "secret_tool",
+                                        "args",
+                                        "tool-secret"))),
+                List.of(),
+                Map.of(),
+                at.plusSeconds(2));
+        var user = AgentMessageEntity.userMessage(
+                session.getId(),
+                UUID.randomUUID(),
+                Map.of(
+                        "type",
+                        "text",
+                        "text",
+                        "你好",
+                        "attachments",
+                        List.of(Map.of("name", "a.txt", "text", "attachment-secret"))),
+                List.of(),
+                at.plusSeconds(1));
+        when(shares.findByTokenHash(Digests.sha256Hex(share.tokenHash())))
+                .thenReturn(Mono.just(share));
+        when(agentSessions.findByIdAndOwnerIdAndWorkspaceId(
+                        session.getId(), "alice", "workspace-a"))
+                .thenReturn(Mono.just(session));
+        when(agentMessages.findBySessionIdOrderByCreatedAtDesc(
+                        eq(session.getId()), any(PageRequest.class)))
+                .thenReturn(Flux.just(summary, assistant, user));
+        when(shares.recordAccess(share.id(), NOW)).thenReturn(Mono.just(share));
+
+        StepVerifier.create(service.publicView(share.tokenHash(), "127.0.0.1"))
+                .assertNext(view -> {
+                    assertThat(view.resourceType()).isEqualTo("agent-session");
+                    assertThat(view.kind()).isEqualTo("session");
+                    assertThat(view.title()).isEqualTo("Planning");
+                    assertThat(view.media()).isNull();
+                    assertThat(view.messages())
+                            .extracting(AgentSessionShareMessage::text)
+                            .containsExactly("你好", "回答");
+                    assertThat(view.toString())
+                            .doesNotContain(
+                                    "system-secret",
+                                    "tool-secret",
+                                    "attachment-secret",
+                                    "secret_tool",
+                                    "alice",
+                                    "workspace-a");
+                })
+                .verifyComplete();
+
+        verify(shares).recordAccess(share.id(), NOW);
+    }
+
+    private static AgentSessionEntity agentSession() {
+        return AgentSessionEntity.create(
+                "alice",
+                "workspace-a",
+                "Planning",
+                null,
+                null,
+                null,
+                OffsetDateTime.ofInstant(NOW, ZoneOffset.UTC));
     }
 
     private Share share(String type, UUID resourceId, String owner, String workspace, Instant expiresAt, Instant revokedAt) {

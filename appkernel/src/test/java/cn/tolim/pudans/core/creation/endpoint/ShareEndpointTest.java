@@ -115,19 +115,36 @@ class ShareEndpointTest {
         client.delete().uri("/shares/{id}", shareId)
                 .exchange()
                 .expectStatus().isNoContent();
+
+        verify(audits).record(
+                any(),
+                eq("REVOKE_SHARE"),
+                eq("Share"),
+                eq(shareId.toString()),
+                anyMap());
     }
 
     @Test
     void publicViewIsAnonymous() {
         var view = new PublicShareView(
-                "image", "Title", "prompt", "Model", Map.of("ratio", "16:9"), NOW, "Author",
+                "work",
+                "image",
+                "Title",
+                "prompt",
+                "Model",
+                Map.of("ratio", "16:9"),
+                NOW,
+                NOW.plusSeconds(3600),
+                "Author",
                 new PublicShareMedia("/apis/api.pudans.tolim.cn/v1alpha1/publicshares/token/media",
-                        "image/png", 4L, 640, 480, null));
+                        "image/png", 4L, 640, 480, null),
+                List.of());
         when(shares.publicView(anyString(), anyString())).thenReturn(Mono.just(view));
 
         client.get().uri("/publicshares/token")
                 .exchange()
                 .expectStatus().isOk()
+                .expectHeader().valueEquals(HttpHeaders.CACHE_CONTROL, "no-store")
                 .expectBody()
                 .jsonPath("$.title").isEqualTo("Title")
                 .jsonPath("$.media.contentType").isEqualTo("image/png");
