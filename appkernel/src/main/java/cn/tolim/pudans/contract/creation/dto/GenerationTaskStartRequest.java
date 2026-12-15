@@ -15,4 +15,33 @@ public record GenerationTaskStartRequest(
         UUID runId,
         UUID parentTaskId,
         UUID parentAssetId,
-        UUID quotaReservationId) {}
+        UUID quotaReservationId,
+        UUID templateId) {
+
+    public GenerationTaskStartRequest(
+            String mediaType,
+            String operation,
+            UUID modelId,
+            String prompt,
+            Map<String, Object> settings,
+            List<String> inputAssetIds,
+            UUID sessionId,
+            UUID runId,
+            UUID parentTaskId,
+            UUID parentAssetId,
+            UUID quotaReservationId) {
+        this(
+                mediaType,
+                operation,
+                modelId,
+                prompt,
+                settings,
+                inputAssetIds,
+                sessionId,
+                runId,
+                parentTaskId,
+                parentAssetId,
+                quotaReservationId,
+                null);
+    }
+}

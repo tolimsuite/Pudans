@@ -240,3 +240,35 @@ test("does not offer retry after the attempt budget is exhausted", async () => {
     assert.equal(presentation.canRetry, false);
     assert.equal(presentation.retryLabel, "尝试次数已达上限，请重新创建任务");
 });
+
+test("only backend-supported active stages are cancellable", async () => {
+    const { isGenerationTaskCancellable } = await taskStatusModule;
+
+    for (const status of ["queued", "retry_queued", "dispatching", "provider_running"]) {
+        assert.equal(isGenerationTaskCancellable(status), true);
+    }
+    for (const status of ["succeeded", "failed", "cancelled", "downloading", "archiving", undefined, null]) {
+        assert.equal(isGenerationTaskCancellable(status), false);
+    }
+});
+
+test("provider cancel failure is presented as local cancellation", async () => {
+    const { generationTaskCancelNotice } = await taskStatusModule;
+
+    assert.deepEqual(
+        generationTaskCancelNotice({ errorCode: "generation-provider-cancel-failed", status: "cancelled" }),
+        { message: "已取消本地任务，供应商侧可能稍后停止。", tone: "warning" },
+    );
+    assert.deepEqual(
+        generationTaskCancelNotice({
+            errorCode: "ai-provider-request-http-error",
+            errorMessage: "供应商取消失败，任务已本地取消。",
+            status: "cancelled",
+        }),
+        { message: "已取消本地任务，供应商侧可能稍后停止。", tone: "warning" },
+    );
+    assert.deepEqual(generationTaskCancelNotice({ status: "cancelled" }), {
+        message: "已提交取消请求。",
+        tone: "success",
+    });
+});

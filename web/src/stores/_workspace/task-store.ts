@@ -20,6 +20,7 @@ type TaskSyncState = {
     lastSubmittedAt: string | null;
     lastCompletedTaskId: string | null;
     lastCompletedAssetId: string | null;
+    dismissedTaskId: string | null;
 };
 
 const taskStore = createStore<TaskSyncState>({
@@ -29,10 +30,19 @@ const taskStore = createStore<TaskSyncState>({
     lastSubmittedAt: null,
     lastCompletedTaskId: null,
     lastCompletedAssetId: null,
+    dismissedTaskId: null,
 });
 
 export function useTaskStore(): TaskSyncState {
     return useStore(taskStore);
+}
+
+export function dismissTaskNotice(taskId?: string | null): void {
+    if (!taskId) {
+        return;
+    }
+
+    taskStore.setState((state) => (state.dismissedTaskId === taskId ? state : { ...state, dismissedTaskId: taskId }));
 }
 
 export function beginTaskSubmission(): void {
@@ -58,6 +68,7 @@ export function markTaskSubmitted(task: GenerationTaskSummary, queryClient: Quer
         lastSubmittedAt: new Date().toISOString(),
         lastTaskId: taskId,
         lastTaskStatus: task.status ?? "queued",
+        dismissedTaskId: null,
         submitting: false,
     }));
     void Promise.all([

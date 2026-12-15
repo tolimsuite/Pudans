@@ -1,7 +1,9 @@
 package cn.tolim.pudans.core.creation.provider;
 
 import cn.tolim.pudans.core.ai.gateway.ProviderFailureSignals;
+import cn.tolim.pudans.core.ai.gateway.ProviderRetryAfter;
 import cn.tolim.pudans.infra.exception.ApiException;
+import java.time.Duration;
 import java.util.Locale;
 import org.springframework.util.StringUtils;
 
@@ -33,6 +35,10 @@ public final class ProviderFailureClassifier {
 
     public static final String TIMEOUT_MESSAGE = "官方服务响应超时，请稍后重试。";
 
+    public static final String ARCHIVE_FAILED_CODE = "generation-result-archive-failed";
+
+    public static final String ARCHIVE_FAILED_MESSAGE = "生成结果下载或归档失败，稍后重试。";
+
     private static final String UNKNOWN_CODE = "generation-provider-failed";
 
     private static final String UNKNOWN_MESSAGE = "官方服务返回了无法处理的错误，请稍后重试。";
@@ -50,7 +56,11 @@ public final class ProviderFailureClassifier {
                     MediaGenerationGateway.INPUT_ASSET_URL_UNAVAILABLE_CODE,
                     MediaGenerationGateway.INPUT_ASSET_URL_UNAVAILABLE_MESSAGE);
         }
-        if (stage == Stage.INTERNAL) {
+        if (stage == Stage.INTERNAL
+                && !ProviderFailureSignals.rateLimited(errorCode, errorMessage)
+                && !ProviderFailureSignals.timeoutOrConnectionFailure(errorCode, errorMessage)
+                && !ProviderFailureSignals.temporaryUnavailable(errorCode, errorMessage)
+                && !transientHttpStatus(httpStatus)) {
             return unknown(errorCode, errorMessage);
         }
         if (ProviderFailureSignals.authentication(errorCode, errorMessage)) {
@@ -102,6 +112,8 @@ public final class ProviderFailureClassifier {
                     Kind.RETRYABLE,
                     MediaGenerationGateway.RATE_LIMITED_CODE,
                     MediaGenerationGateway.RATE_LIMITED_MESSAGE);
+            case ARCHIVE_FAILED_CODE -> new Classification(
+                    Kind.RETRYABLE, ARCHIVE_FAILED_CODE, ARCHIVE_FAILED_MESSAGE);
             case "generation-provider-query-failed",
                     "generation-provider-status-unavailable",
                     UNAVAILABLE_CODE,
@@ -122,7 +134,16 @@ public final class ProviderFailureClassifier {
             return unknown(null, null);
         }
         var code = errorCode(error);
-        return classify(code, error.getMessage(), provider, ProviderFailureSignals.httpStatus(error), stage);
+        var classification = classify(
+                code,
+                error.getMessage(),
+                provider,
+                ProviderFailureSignals.httpStatus(error),
+                stage);
+        if (!classification.retryable()) {
+            return classification;
+        }
+        return classification.withRetryAfter(ProviderRetryAfter.resolve(error));
     }
 
     public static boolean sensitiveInput(String errorCode, String errorMessage) {
@@ -136,6 +157,11 @@ public final class ProviderFailureClassifier {
     public static boolean retryForbidden(String errorCode, String errorMessage) {
         var classification = classify(errorCode, errorMessage, null, null, Stage.RETRY);
         return classification.sensitive() || classification.kind() == Kind.TERMINAL;
+    }
+
+    // 自动重试与手动重试共用同一判定，本地输入失败允许修复后重试。
+    public static boolean canRetry(Classification classification) {
+        return classification.retryable() || classification.kind() == Kind.LOCAL;
     }
 
     private static Classification unknown(String errorCode, String errorMessage) {
@@ -165,6 +191,10 @@ public final class ProviderFailureClassifier {
         return code == null ? "" : code.trim().toLowerCase(Locale.ROOT);
     }
 
+    private static boolean transientHttpStatus(Integer status) {
+        return status != null && (status == 408 || status == 429 || status >= 500);
+    }
+
     private static String errorMessage(String errorCode, String errorMessage) {
         if (StringUtils.hasText(errorMessage)
                 && !errorMessage.contains("{")
@@ -190,7 +220,12 @@ public final class ProviderFailureClassifier {
         INTERNAL
     }
 
-    public record Classification(Kind kind, String errorCode, String errorMessage) {
+    public record Classification(
+            Kind kind, String errorCode, String errorMessage, Duration retryAfter) {
+
+        public Classification(Kind kind, String errorCode, String errorMessage) {
+            this(kind, errorCode, errorMessage, null);
+        }
 
         public boolean sensitive() {
             return kind == Kind.SENSITIVE;
@@ -202,6 +237,10 @@ public final class ProviderFailureClassifier {
 
         public boolean retryForbidden() {
             return kind == Kind.SENSITIVE || kind == Kind.TERMINAL;
+        }
+
+        public Classification withRetryAfter(Duration value) {
+            return new Classification(kind, errorCode, errorMessage, value);
         }
     }
 }

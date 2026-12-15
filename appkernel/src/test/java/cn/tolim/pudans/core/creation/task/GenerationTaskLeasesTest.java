@@ -83,6 +83,22 @@ class GenerationTaskLeasesTest {
     }
 
     @Test
+    void emitsTheFirstHeartbeatImmediately() {
+        var taskId = UUID.randomUUID();
+        var lease = new TokenLease(GenerationTaskKeys.lock(taskId), "token", Duration.ofSeconds(90));
+        when(leases.renew(eq(lease), any(Duration.class))).thenReturn(Mono.just(LeaseResult.APPLIED));
+        when(redisTemplate.opsForValue()).thenReturn(valueOperations);
+        when(valueOperations.set(eq(GenerationTaskKeys.heartbeat(taskId)), anyString(), any(Duration.class)))
+                .thenReturn(Mono.just(true));
+
+        StepVerifier.create(taskLeases.heartbeats(lease, "worker-1").take(1))
+                .expectNext(true)
+                .verifyComplete();
+
+        verify(leases).renew(lease, Duration.ofSeconds(90));
+    }
+
+    @Test
     void deletesTheHeartbeatOnlyAfterAConfirmedRelease() {
         var taskId = UUID.randomUUID();
         var lease = new TokenLease(GenerationTaskKeys.lock(taskId), "token", Duration.ofSeconds(90));
@@ -120,5 +136,44 @@ class GenerationTaskLeasesTest {
 
         assertThat(GenerationTaskKeys.heartbeat(taskId))
                 .isEqualTo("pudans:ai:task-heartbeat:" + taskId);
+    }
+
+    @Test
+    void claimsRecoveryOnlyWhenNoWorkerHeartbeatExists() {
+        var taskId = UUID.randomUUID();
+        when(redisTemplate.hasKey(GenerationTaskKeys.heartbeat(taskId))).thenReturn(Mono.just(false));
+        when(redisTemplate.opsForValue()).thenReturn(valueOperations);
+        when(valueOperations.setIfAbsent(
+                        eq(GenerationTaskKeys.recovery(taskId)), anyString(), any(Duration.class)))
+                .thenReturn(Mono.just(true));
+
+        StepVerifier.create(taskLeases.claimRecovery(taskId))
+                .expectNext(true)
+                .verifyComplete();
+
+        assertThat(GenerationTaskKeys.recovery(taskId))
+                .isEqualTo("pudans:ai:task-recovery:" + taskId);
+    }
+
+    @Test
+    void doesNotClaimRecoveryForALiveHeartbeat() {
+        var taskId = UUID.randomUUID();
+        when(redisTemplate.hasKey(GenerationTaskKeys.heartbeat(taskId))).thenReturn(Mono.just(true));
+
+        StepVerifier.create(taskLeases.claimRecovery(taskId))
+                .expectNext(false)
+                .verifyComplete();
+
+        verify(redisTemplate, never()).opsForValue();
+    }
+
+    @Test
+    void releasesARecoveryClaimAfterAQueueWriteFailure() {
+        var taskId = UUID.randomUUID();
+        when(redisTemplate.delete(GenerationTaskKeys.recovery(taskId))).thenReturn(Mono.just(1L));
+
+        StepVerifier.create(taskLeases.releaseRecovery(taskId)).verifyComplete();
+
+        verify(redisTemplate).delete(GenerationTaskKeys.recovery(taskId));
     }
 }

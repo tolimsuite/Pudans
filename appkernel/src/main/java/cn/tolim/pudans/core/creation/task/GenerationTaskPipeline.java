@@ -5,6 +5,7 @@ import cn.tolim.pudans.contract.storage.StorageFile;
 import cn.tolim.pudans.contract.storage.StoragePolicy;
 import cn.tolim.pudans.contract.storage.StorageRoute;
 import cn.tolim.pudans.core.creation.content.Voices;
+import cn.tolim.pudans.core.creation.provider.GenerationModelProfile;
 import cn.tolim.pudans.core.creation.provider.MediaGenerationGateway;
 import cn.tolim.pudans.core.creation.provider.GenerationParameterSchema;
 import cn.tolim.pudans.core.ai.gateway.ProviderFailureSignals;
@@ -47,10 +48,6 @@ public class GenerationTaskPipeline {
 
     // 按 30 个并行任务、300 RPM 均摊，轮询间隔取 7 秒。
     private static final Duration PROVIDER_POLL_INTERVAL = Duration.ofSeconds(7);
-
-    private static final int PROVIDER_POLL_LIMIT = 1_800;
-
-    private static final int PROVIDER_LOOKUP_LIMIT = 30;
 
     private static final int MAX_ERROR_CODE_LENGTH = 128;
 
@@ -141,7 +138,7 @@ public class GenerationTaskPipeline {
         }
         return tasks.routeFor(context.task().mediaType(), context.task().modelId())
                 .flatMap(route -> reconcile(context, route))
-                .onErrorResume(error -> failFromError(
+                .onErrorResume(error -> failOrPropagate(
                         context.task(),
                         context.attempt(),
                         error,
@@ -210,7 +207,7 @@ public class GenerationTaskPipeline {
         return tasks
                 .routeFor(context.task().mediaType(), context.task().modelId())
                 .map(route -> new RouteResolution(route, null))
-                .onErrorResume(error -> failFromError(
+                .onErrorResume(error -> failOrPropagate(
                                 context.task(),
                                 context.attempt(),
                                 error,
@@ -227,7 +224,7 @@ public class GenerationTaskPipeline {
             TaskContext context, GenerationTasks.Route route) {
         return request(context.task(), context.attempt(), route)
                 .map(request -> new RequestResolution(request, null))
-                .onErrorResume(error -> failFromError(
+                .onErrorResume(error -> failOrPropagate(
                                 context.task(),
                                 context.attempt(),
                                 error,
@@ -258,7 +255,7 @@ public class GenerationTaskPipeline {
                             .gateway()
                             .submit(request)
                             .subscribeOn(Schedulers.boundedElastic())
-                            .timeout(SUBMIT_TIMEOUT)
+                            .timeout(providerTimeout(route.profile(), SUBMIT_TIMEOUT))
                             .map(submission -> new SubmissionResult(submission, null))
                             .onErrorResume(error -> submissionFailure(
                                             started,
@@ -386,7 +383,7 @@ public class GenerationTaskPipeline {
                 .flatMap(running -> running.terminal()
                         ? Mono.just(running)
                         : applyProviderState(
-                                running, attempt, route, state, PROVIDER_POLL_LIMIT, false));
+                                running, attempt, route, state));
     }
 
     private Mono<GenerationTask> reconcile(TaskContext context, GenerationTasks.Route route) {
@@ -395,41 +392,40 @@ public class GenerationTaskPipeline {
                 context.task(), route.profile(), referenceAttempt);
         return tasks.cancelled(context.task()).flatMap(cancelled -> cancelled
                 ? cancelTask(context.task(), context.attempt(), true)
-                : lookup(route, reference, PROVIDER_LOOKUP_LIMIT)
-                        .flatMap(state -> applyProviderState(
-                                context.task(),
-                                context.attempt(),
-                                route,
-                                state,
-                                PROVIDER_POLL_LIMIT,
-                                false))
-                        .onErrorResume(error -> providerFailure(
-                                context.task(),
-                                context.attempt(),
-                                error,
-                                route.profile().provider(),
-                                true,
-                                context.task().providerTaskId(),
-                                ProviderFailureClassifier.Stage.INTERNAL)));
+                : lookup(route, reference)
+                        .map(state -> new LookupResolution(state, null))
+                        .onErrorResume(error -> transientInfrastructureFailure(error)
+                                ? Mono.error(error)
+                                : providerFailure(
+                                                context.task(),
+                                                context.attempt(),
+                                                error,
+                                                route.profile().provider(),
+                                                true,
+                                                context.task().providerTaskId(),
+                                                ProviderFailureClassifier.Stage.INTERNAL)
+                                        .map(failed -> new LookupResolution(null, failed)))
+                        .flatMap(resolution -> resolution.failure() != null
+                                ? Mono.just(resolution.failure())
+                                : applyProviderState(
+                                        context.task(),
+                                        context.attempt(),
+                                        route,
+                                        resolution.state())));
     }
 
     private Mono<MediaGenerationGateway.State> lookup(
             GenerationTasks.Route route,
-            MediaGenerationGateway.Reference reference,
-            int remainingAttempts) {
+            MediaGenerationGateway.Reference reference) {
         return route
                 .gateway()
                 .find(reference)
                 .subscribeOn(Schedulers.boundedElastic())
-                .timeout(GenerationTaskTimeouts.PROVIDER_STATUS)
+                .timeout(providerTimeout(route.profile(), GenerationTaskTimeouts.PROVIDER_STATUS))
                 .switchIfEmpty(Mono.error(new ApiException(
                         HttpStatus.SERVICE_UNAVAILABLE,
                         "generation-provider-status-unavailable",
-                        "供应商没有返回任务状态。")))
-                .onErrorResume(error -> remainingAttempts <= 0
-                        ? Mono.error(error)
-                        : Mono.delay(PROVIDER_POLL_INTERVAL).then(
-                                lookup(route, reference, remainingAttempts - 1)));
+                        "供应商没有返回任务状态。")));
     }
 
     // 供应商阶段映射为本地状态，成功结果进入归档。
@@ -437,9 +433,7 @@ public class GenerationTaskPipeline {
             GenerationTask task,
             GenerationTask.Attempt attempt,
             GenerationTasks.Route route,
-            MediaGenerationGateway.State state,
-            int remainingPolls,
-            boolean progressSent) {
+            MediaGenerationGateway.State state) {
         if (state == null || state.phase() == null) {
             return failTask(
                     task,
@@ -456,7 +450,7 @@ public class GenerationTaskPipeline {
             case SUCCEEDED -> ensureProviderRunning(task, attempt, providerTaskId)
                     .flatMap(running -> running.terminal()
                             ? Mono.just(running)
-                            : archive(running, attempt, state));
+                            : archive(running, attempt, state, route.profile().provider()));
             case FAILED -> archivePartial(withProviderReference(task, providerTaskId), state)
                     .then(Mono.defer(() -> providerFailure(
                             withProviderReference(task, providerTaskId),
@@ -468,7 +462,8 @@ public class GenerationTaskPipeline {
                             route.profile().provider(),
                             true,
                             providerTaskId,
-                            ProviderFailureClassifier.Stage.POLL)));
+                            ProviderFailureClassifier.Stage.POLL,
+                            false)));
             case CANCELLED -> archivePartial(withProviderReference(task, providerTaskId), state)
                     .then(Mono.defer(() -> cancelTask(
                             withProviderReference(task, providerTaskId), attempt, false)));
@@ -482,69 +477,28 @@ public class GenerationTaskPipeline {
             case PENDING, RUNNING -> ensureProviderRunning(task, attempt, providerTaskId)
                     .flatMap(running -> running.terminal()
                             ? Mono.just(running)
-                            : pollProvider(
-                                    running,
-                                    attempt,
-                                    route,
-                                    providerTaskId,
-                                    remainingPolls,
-                                    progressSent));
+                            : scheduleProviderPoll(running, attempt));
         };
     }
 
-    private Mono<GenerationTask> pollProvider(
+    private Mono<GenerationTask> scheduleProviderPoll(
             GenerationTask task,
-            GenerationTask.Attempt attempt,
-            GenerationTasks.Route route,
-            String providerTaskId,
-            int remainingPolls,
-            boolean progressSent) {
-        if (remainingPolls <= 0) {
-            return failTask(
-                    task,
-                    attempt,
-                    "generation-provider-timeout",
-                    "等待供应商生成结果超时。",
-                    true,
-                    providerTaskId);
-        }
-        var currentTask = withProviderReference(task, providerTaskId);
-        var progress = progressSent
+            GenerationTask.Attempt attempt) {
+        var progress = attempt.status() == GenerationTask.AttemptStatus.RUNNING
                 ? Mono.empty()
                 : tasks.markAttemptRunning(attempt.id())
                         .then(events.publish(
-                                currentTask,
+                                task,
                                 GenerationTaskEvents.TASK_PROGRESS,
-                                progressData(currentTask, attempt)))
+                                progressData(task, attempt)))
                         .then();
         return progress
-                .then(tasks.cancelled(currentTask))
-                .flatMap(cancelled -> cancelled
-                        ? cancelTask(currentTask, attempt, true)
-                        : Mono.delay(PROVIDER_POLL_INTERVAL)
-                                .then(Mono.defer(() -> tasks.find(task.id())))
-                                .flatMap(latest -> latest.terminal()
-                                        ? Mono.just(latest)
-                                        : lookup(
-                                                        route,
-                                                        tasks.reference(
-                                                                latest, route.profile(), attempt),
-                                                        PROVIDER_LOOKUP_LIMIT)
-                                                .flatMap(state -> applyProviderState(
-                                                        latest,
-                                                        attempt,
-                                                        route,
-                                                        state,
-                                                        remainingPolls - 1,
-                                                        true))
-                                                .onErrorResume(error -> providerFailure(
-                                                        latest,
-                                                        attempt,
-                                                        error,
-                                                        route.profile().provider(),
-                                                        true,
-                                                        latest.providerTaskId(),
-                                                        ProviderFailureClassifier.Stage.INTERNAL))));
+                .then(tasks.schedulePoll(task.id(), now().plus(PROVIDER_POLL_INTERVAL)))
+                .onErrorResume(error -> {
+                    log.warn("生成任务轮询调度失败：task={}", task.id(), error);
+                    return Mono.empty();
+                })
+                .thenReturn(task);
     }
 
     private Mono<GenerationTask> ensureProviderRunning(
@@ -572,7 +526,8 @@ public class GenerationTaskPipeline {
     private Mono<GenerationTask> archive(
             GenerationTask task,
             GenerationTask.Attempt attempt,
-            MediaGenerationGateway.State state) {
+            MediaGenerationGateway.State state,
+            String provider) {
         var result = state.result();
         var providerAssets = result == null ? List.<MediaGenerationGateway.Asset>of() : result.assets();
         if (providerAssets.isEmpty()) {
@@ -626,8 +581,46 @@ public class GenerationTaskPipeline {
                                                                         attempt,
                                                                         files,
                                                                         assetIds))))))))
-                .onErrorResume(error -> failFromError(
-                        task, attempt, error, true, state.providerTaskId()));
+                .onErrorResume(error -> archiveFailure(task, attempt, state, provider, error));
+    }
+
+    // 下载或归档失败按可恢复重试处理，视频保留供应商引用直接重新对账，同步媒体重新提交。
+    private Mono<GenerationTask> archiveFailure(
+            GenerationTask task,
+            GenerationTask.Attempt attempt,
+            MediaGenerationGateway.State state,
+            String provider,
+            Throwable error) {
+        log.warn("生成任务结果下载或归档失败：task={}", task.id(), error);
+        if (task.terminal()) {
+            return Mono.just(task);
+        }
+        var providerTaskId = state == null ? task.providerTaskId() : state.providerTaskId();
+        var classification = ProviderFailureClassifier.classify(
+                ProviderFailureClassifier.ARCHIVE_FAILED_CODE,
+                ProviderFailureClassifier.ARCHIVE_FAILED_MESSAGE,
+                provider,
+                null,
+                ProviderFailureClassifier.Stage.POLL);
+        if (attempt != null && attempt.attemptNo() < GenerationTaskKeys.MAX_ATTEMPTS) {
+            var video = task.mediaType() == GenerationTask.MediaType.VIDEO;
+            return retryTask(
+                    task,
+                    attempt,
+                    classification,
+                    provider,
+                    video,
+                    video ? providerTaskId : null,
+                    video);
+        }
+        return failTask(
+                task,
+                attempt,
+                classification.errorCode(),
+                classification.errorMessage(),
+                true,
+                providerTaskId,
+                provider);
     }
 
     // 失败或取消时保留供应商已返回的过程产物，供探索聚合展示。
@@ -838,7 +831,7 @@ public class GenerationTaskPipeline {
                         .gateway()
                         .cancel(tasks.reference(task, route.profile(), attempt))
                         .subscribeOn(Schedulers.boundedElastic())
-                        .timeout(GenerationTaskTimeouts.PROVIDER_CANCEL))
+                        .timeout(providerTimeout(route.profile(), GenerationTaskTimeouts.PROVIDER_CANCEL)))
                 .thenReturn(Optional.<String>empty())
                 .onErrorResume(error -> {
                     log.warn("生成任务供应商取消失败：task={}", task.id(), error);
@@ -891,6 +884,28 @@ public class GenerationTaskPipeline {
         return providerFailure(
                 task,
                 attempt,
+                errorCode,
+                errorMessage,
+                provider,
+                providerRequestSent,
+                providerTaskId,
+                stage,
+                providerRequestSent);
+    }
+
+    private Mono<GenerationTask> providerFailure(
+            GenerationTask task,
+            GenerationTask.Attempt attempt,
+            String errorCode,
+            String errorMessage,
+            String provider,
+            boolean providerRequestSent,
+            String providerTaskId,
+            ProviderFailureClassifier.Stage stage,
+            boolean preserveProviderReference) {
+        return providerFailure(
+                task,
+                attempt,
                 ProviderFailureClassifier.classify(
                         errorCode,
                         errorMessage,
@@ -899,7 +914,8 @@ public class GenerationTaskPipeline {
                         stage),
                 provider,
                 providerRequestSent,
-                providerTaskId);
+                providerTaskId,
+                preserveProviderReference);
     }
 
     private Mono<GenerationTask> providerFailure(
@@ -909,6 +925,24 @@ public class GenerationTaskPipeline {
             String provider,
             boolean providerRequestSent,
             String providerTaskId) {
+        return providerFailure(
+                task,
+                attempt,
+                classification,
+                provider,
+                providerRequestSent,
+                providerTaskId,
+                providerRequestSent);
+    }
+
+    private Mono<GenerationTask> providerFailure(
+            GenerationTask task,
+            GenerationTask.Attempt attempt,
+            ProviderFailureClassifier.Classification classification,
+            String provider,
+            boolean providerRequestSent,
+            String providerTaskId,
+            boolean preserveProviderReference) {
         if (classification.sensitive()
                 || classification.kind() == ProviderFailureClassifier.Kind.TERMINAL
                 || classification.kind() == ProviderFailureClassifier.Kind.LOCAL
@@ -929,7 +963,8 @@ public class GenerationTaskPipeline {
                     classification,
                     provider,
                     providerRequestSent,
-                    providerTaskId);
+                    providerTaskId,
+                    preserveProviderReference);
         }
         return failTask(
                 task,
@@ -947,14 +982,20 @@ public class GenerationTaskPipeline {
             ProviderFailureClassifier.Classification classification,
             String provider,
             boolean providerRequestSent,
-            String providerTaskId) {
+            String providerTaskId,
+            boolean preserveProviderReference) {
+        var taskRequestSent = providerRequestSent && preserveProviderReference;
         return tasks
                 .scheduleRetry(
                         task.id(),
                         attempt.id(),
+                        attempt.attemptNo(),
                         classification.errorCode(),
                         classification.errorMessage(),
-                        providerTaskId)
+                        taskRequestSent,
+                        preserveProviderReference,
+                        providerTaskId,
+                        classification.retryAfter())
                 .flatMap(queued -> {
                     audit.providerFailure(
                             queued, attempt, provider, classification.errorCode(), providerRequestSent);
@@ -967,6 +1008,27 @@ public class GenerationTaskPipeline {
                 })
                 .switchIfEmpty(Mono.defer(() -> tasks.find(task.id())))
                 .defaultIfEmpty(task);
+    }
+
+    // 基础设施瞬时异常交回 Worker 延迟重试，不把仍在进行的任务直接置为终态失败。
+    private Mono<GenerationTask> failOrPropagate(
+            GenerationTask task,
+            GenerationTask.Attempt attempt,
+            Throwable error,
+            boolean providerRequestSent,
+            String providerTaskId) {
+        if (transientInfrastructureFailure(error)) {
+            return Mono.error(error);
+        }
+        return failFromError(task, attempt, error, providerRequestSent, providerTaskId);
+    }
+
+    // 业务异常与供应商失败有明确分类，其余数据库或网络异常按基础设施瞬时故障处理。
+    private static boolean transientInfrastructureFailure(Throwable error) {
+        return error != null
+                && !(error instanceof MediaGenerationGateway.Failure)
+                && !(error instanceof ApiException)
+                && !(error instanceof com.alibaba.dashscope.exception.ApiException);
     }
 
     private Mono<GenerationTask> failFromError(
@@ -1105,6 +1167,7 @@ public class GenerationTaskPipeline {
                 task.runId(),
                 task.parentTaskId(),
                 task.parentAssetId(),
+                task.templateId(),
                 task.mediaType(),
                 task.operation(),
                 task.modelId(),
@@ -1122,6 +1185,11 @@ public class GenerationTaskPipeline {
                 task.createdAt(),
                 task.startedAt(),
                 task.finishedAt());
+    }
+
+    private static Duration providerTimeout(GenerationModelProfile profile, Duration maximum) {
+        var configured = Duration.ofMillis(profile.timeoutMs());
+        return configured.compareTo(maximum) > 0 ? maximum : configured;
     }
 
     private static String providerTaskId(MediaGenerationGateway.Submission submission) {
@@ -1316,6 +1384,9 @@ public class GenerationTaskPipeline {
     private record IndexedAsset(int index, MediaGenerationGateway.Asset asset) {}
 
     private record RouteResolution(GenerationTasks.Route route, GenerationTask failure) {}
+
+    private record LookupResolution(
+            MediaGenerationGateway.State state, GenerationTask failure) {}
 
     private record SubmissionResult(
             MediaGenerationGateway.Submission submission, GenerationTask failure) {}

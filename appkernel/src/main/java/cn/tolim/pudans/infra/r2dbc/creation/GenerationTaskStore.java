@@ -3,6 +3,7 @@ package cn.tolim.pudans.infra.r2dbc.creation;
 import cn.tolim.pudans.contract.creation.GenerationErrorNote;
 import cn.tolim.pudans.contract.creation.GenerationTask;
 import cn.tolim.pudans.contract.creation.GenerationTaskNote;
+import cn.tolim.pudans.infra.exception.ApiException;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
@@ -16,6 +17,7 @@ import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import io.r2dbc.spi.Row;
 import io.r2dbc.spi.RowMetadata;
+import org.springframework.http.HttpStatus;
 import org.springframework.r2dbc.core.DatabaseClient;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
@@ -35,7 +37,7 @@ public class GenerationTaskStore {
     private static final TypeReference<List<String>> IDS_TYPE = new TypeReference<>() {};
 
     private static final String TASK_COLUMNS = """
-            id, owner_id, workspace_id, session_id, run_id, parent_task_id, parent_asset_id,
+            id, owner_id, workspace_id, session_id, run_id, parent_task_id, parent_asset_id, template_id,
             media_type, operation, model_id, prompt,
             settings_jsonb::text AS settings_json,
             input_asset_ids_jsonb::text AS input_asset_ids_json,
@@ -60,14 +62,14 @@ public class GenerationTaskStore {
 
     private static final String INSERT_TASK = """
             INSERT INTO generation_tasks (
-                id, owner_id, workspace_id, session_id, run_id, parent_task_id, parent_asset_id,
+                id, owner_id, workspace_id, session_id, run_id, parent_task_id, parent_asset_id, template_id,
                 media_type, operation, model_id, prompt, settings_jsonb, input_asset_ids_jsonb,
                 status, provider_request_sent, provider_task_id, result_asset_ids_jsonb,
                 error_code, error_message, quota_reservation_id, idempotency_key,
                 created_at, started_at, finished_at)
             VALUES (
                 :id, :ownerId, :workspaceId, :sessionId, :runId, :parentTaskId, :parentAssetId,
-                :mediaType, :operation, :modelId, :prompt, CAST(:settingsJson AS jsonb),
+                :templateId, :mediaType, :operation, :modelId, :prompt, CAST(:settingsJson AS jsonb),
                 CAST(:inputAssetIdsJson AS jsonb), :status, :providerRequestSent, :providerTaskId,
                 CAST(:resultAssetIdsJson AS jsonb), :errorCode, :errorMessage, :quotaReservationId,
                 :idempotencyKey, :createdAt, :startedAt, :finishedAt)
@@ -98,9 +100,21 @@ public class GenerationTaskStore {
 
     public record Processing(GenerationTask task, GenerationTask.Attempt attempt) {}
 
-    // 唯一键保证重复提交只落一行，唯一键已按归属命名空间散列。
+
+    // 唯一键保证重复提交只落一行，归属级事务锁内复核活跃任务上限保证并发准入准确。
     @Transactional
-    public Mono<Insertion> insertIfAbsent(GenerationTask task) {
+    public Mono<Insertion> insertIfAbsent(GenerationTask task, int maxActiveTasks) {
+        return lockOwner(task.ownerId(), task.workspaceId())
+                .then(Mono.defer(() -> findByIdempotencyKey(task.idempotencyKey())))
+                .map(existing -> new Insertion(existing, false))
+                .switchIfEmpty(Mono.defer(() -> countActiveByOwner(
+                                task.ownerId(), task.workspaceId())
+                        .flatMap(count -> count >= maxActiveTasks
+                                ? Mono.error(activeTaskLimit())
+                                : insertTask(task))));
+    }
+
+    private Mono<Insertion> insertTask(GenerationTask task) {
         return bindTask(databaseClient.sql(INSERT_TASK), task)
                 .map(taskMapper())
                 .one()
@@ -108,6 +122,21 @@ public class GenerationTaskStore {
                         .switchIfEmpty(Mono.error(new IllegalStateException(
                                 "generation task idempotency conflict without existing row")))))
                 .map(found -> new Insertion(found, found.id().equals(task.id())));
+    }
+
+    // 归属级事务锁只覆盖当前事务，提交或回滚后自动释放。
+    private Mono<Void> lockOwner(String ownerId, String workspaceId) {
+        return databaseClient
+                .sql("SELECT pg_advisory_xact_lock(hashtext(:ownerKey))")
+                .bind("ownerKey", ownerId + ":" + workspaceId)
+                .then();
+    }
+
+    private static ApiException activeTaskLimit() {
+        return new ApiException(
+                HttpStatus.TOO_MANY_REQUESTS,
+                GenerationTask.ACTIVE_LIMIT_CODE,
+                GenerationTask.ACTIVE_LIMIT_MESSAGE);
     }
 
     public Mono<GenerationTask> findById(UUID id) {
@@ -186,13 +215,51 @@ public class GenerationTaskStore {
                           WHERE status IN ('queued', 'retry_queued', 'dispatching',
                                            'provider_running', 'downloading', 'archiving')
                             AND COALESCE(started_at, created_at) < CAST(:olderThan AS timestamptz)
-                          ORDER BY created_at
+                          ORDER BY created_at, id
                           LIMIT :limit
                           """)
                 .bind("olderThan", OffsetDateTime.ofInstant(olderThan, ZoneOffset.UTC))
                 .bind("limit", limit)
                 .map(taskMapper())
                 .all();
+    }
+
+    // 恢复扫描按创建时间与标识翻页，避免大量已排程任务长期占满单次上限。
+    public Flux<GenerationTask> listRecoverableAfter(
+            Instant olderThan, Instant afterCreatedAt, UUID afterId, int limit) {
+        return databaseClient
+                .sql(SELECT_TASK
+                        + """
+                          WHERE status IN ('queued', 'retry_queued', 'dispatching',
+                                           'provider_running', 'downloading', 'archiving')
+                            AND COALESCE(started_at, created_at) < CAST(:olderThan AS timestamptz)
+                            AND (created_at, id) > (CAST(:afterCreatedAt AS timestamptz), CAST(:afterId AS uuid))
+                          ORDER BY created_at, id
+                          LIMIT :limit
+                          """)
+                .bind("olderThan", OffsetDateTime.ofInstant(olderThan, ZoneOffset.UTC))
+                .bind("afterCreatedAt", OffsetDateTime.ofInstant(afterCreatedAt, ZoneOffset.UTC))
+                .bind("afterId", afterId)
+                .bind("limit", limit)
+                .map(taskMapper())
+                .all();
+    }
+
+    public Mono<Long> countActiveByOwner(String ownerId, String workspaceId) {
+        return databaseClient
+                .sql("""
+                        SELECT COUNT(*) AS active_count
+                          FROM generation_tasks
+                         WHERE owner_id = :ownerId
+                           AND workspace_id = :workspaceId
+                           AND status IN ('queued', 'retry_queued', 'dispatching',
+                                          'provider_running', 'downloading', 'archiving')
+                        """)
+                .bind("ownerId", ownerId)
+                .bind("workspaceId", workspaceId)
+                .map((row, metadata) -> row.get("active_count", Long.class))
+                .one()
+                .defaultIfEmpty(0L);
     }
 
     @Transactional
@@ -355,7 +422,7 @@ public class GenerationTaskStore {
                 });
     }
 
-    // 可重试失败回到 retry_queued，当前 attempt 保留真实错误，任务错误字段留给最终失败。
+    // 可重试失败保留未知的供应商提交状态，明确失败时才清空。
     @Transactional
     public Mono<GenerationTask> retryAfterFailure(
             UUID taskId,
@@ -363,21 +430,34 @@ public class GenerationTaskStore {
             Collection<GenerationTask.Status> expected,
             String errorCode,
             String errorMessage,
+            boolean providerRequestSent,
+            boolean preserveProviderReference,
             String providerTaskId,
             Instant retriedAt) {
         var expectedSql = placeholders(expected, "expected");
         var sql = """
                 UPDATE generation_tasks
                 SET status = 'retry_queued',
-                    provider_request_sent = FALSE,
-                    provider_task_id = NULL,
+                    provider_request_sent = :providerRequestSent,
+                    provider_task_id = CASE WHEN :preserveProviderReference
+                        THEN COALESCE(:providerTaskId, provider_task_id) ELSE NULL END,
                     error_code = NULL,
                     error_message = NULL,
                     finished_at = NULL
                 WHERE id = :id AND status IN (%s)
                 RETURNING
                 """.formatted(expectedSql) + TASK_COLUMNS;
-        var spec = bindStatuses(databaseClient.sql(sql).bind("id", taskId), expected, "expected");
+        var spec = bindStatuses(
+                databaseClient
+                        .sql(sql)
+                        .bind("id", taskId)
+                        .bind("providerRequestSent", providerRequestSent)
+                        .bind("preserveProviderReference", preserveProviderReference),
+                expected,
+                "expected");
+        spec = providerTaskId == null
+                ? spec.bindNull("providerTaskId", String.class)
+                : spec.bind("providerTaskId", providerTaskId);
         return spec.map(taskMapper())
                 .one()
                 .flatMap(task -> {
@@ -694,6 +774,7 @@ public class GenerationTaskStore {
         spec = nullable(spec, "runId", task.runId(), UUID.class);
         spec = nullable(spec, "parentTaskId", task.parentTaskId(), UUID.class);
         spec = nullable(spec, "parentAssetId", task.parentAssetId(), UUID.class);
+        spec = nullable(spec, "templateId", task.templateId(), UUID.class);
         spec = nullable(spec, "prompt", task.prompt(), String.class);
         spec = nullable(spec, "providerTaskId", task.providerTaskId(), String.class);
         spec = nullable(spec, "errorCode", task.errorCode(), String.class);
@@ -760,6 +841,7 @@ public class GenerationTaskStore {
                 row.get("run_id", UUID.class),
                 row.get("parent_task_id", UUID.class),
                 row.get("parent_asset_id", UUID.class),
+                row.get("template_id", UUID.class),
                 GenerationTask.MediaType.fromCode(row.get("media_type", String.class)),
                 GenerationTask.Operation.fromCode(row.get("operation", String.class)),
                 row.get("model_id", UUID.class),
