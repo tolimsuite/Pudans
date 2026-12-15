@@ -131,7 +131,7 @@ class ContentCategoryEndpointTest {
         verify(categories).disable(category.id());
         verify(audits).record(
                 any(),
-                eq("DELETE_CATEGORY"),
+                eq("DISABLE_CATEGORY"),
                 eq("ContentCategory"),
                 eq(category.id().toString()),
                 anyMap());

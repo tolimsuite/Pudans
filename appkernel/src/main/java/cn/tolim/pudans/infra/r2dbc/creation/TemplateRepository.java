@@ -17,27 +17,34 @@ import reactor.core.publisher.Mono;
 public class TemplateRepository {
 
     private static final String FIND_SQL = """
-            SELECT id, owner_id, workspace_id, name, title, description, media_type, category_key,
+            SELECT id, owner_id, workspace_id, name, title, description, media_type, operation, tool_mode,
+                category_key,
                 prompt, settings_jsonb::text AS settings_json,
                 parameter_schema_jsonb::text AS parameter_schema_json, cover_asset_id,
                 tags_jsonb::text AS tags_json, metadata_jsonb::text AS metadata_json,
                 status, visibility, published_at,
-                created_at, updated_at
+                created_at, updated_at,
+                (SELECT COUNT(*) FROM generation_tasks used_tasks
+                    WHERE used_tasks.template_id = creation_templates.id) AS usage_count
             FROM creation_templates
             WHERE id = :id
             """;
 
     private static final String FEED_SQL = """
-            SELECT id, owner_id, workspace_id, name, title, description, media_type, category_key,
+            SELECT id, owner_id, workspace_id, name, title, description, media_type, operation, tool_mode,
+                category_key,
                 prompt, settings_jsonb::text AS settings_json,
                 parameter_schema_jsonb::text AS parameter_schema_json, cover_asset_id,
                 tags_jsonb::text AS tags_json, metadata_jsonb::text AS metadata_json,
                 status, visibility, published_at,
-                created_at, updated_at
+                created_at, updated_at,
+                (SELECT COUNT(*) FROM generation_tasks used_tasks
+                    WHERE used_tasks.template_id = creation_templates.id) AS usage_count
             FROM creation_templates
             WHERE status = :publishedStatus
                 AND visibility = :publicVisibility
                 AND published_at IS NOT NULL
+                AND media_type IN ('image', 'video')
                 AND (CAST(:q AS varchar) IS NULL
                     OR COALESCE(title, '') ILIKE :q ESCAPE '!'
                     OR COALESCE(description, '') ILIKE :q ESCAPE '!'
@@ -59,7 +66,9 @@ public class TemplateRepository {
                    metadata_jsonb = COALESCE(metadata_jsonb, '{}'::jsonb) - 'reviewNote',
                    updated_at = :updatedAt
              WHERE id = :id
+               AND status = :expectedStatus
             RETURNING id, owner_id, workspace_id, name, title, description, media_type, category_key,
+                operation, tool_mode,
                 prompt, settings_jsonb::text AS settings_json,
                 parameter_schema_jsonb::text AS parameter_schema_json, cover_asset_id,
                 tags_jsonb::text AS tags_json, metadata_jsonb::text AS metadata_json,
@@ -85,6 +94,7 @@ public class TemplateRepository {
              WHERE id = :id
                AND status = :submittedStatus
             RETURNING id, owner_id, workspace_id, name, title, description, media_type, category_key,
+                operation, tool_mode,
                 prompt, settings_jsonb::text AS settings_json,
                 parameter_schema_jsonb::text AS parameter_schema_json, cover_asset_id,
                 tags_jsonb::text AS tags_json, metadata_jsonb::text AS metadata_json,
@@ -93,12 +103,15 @@ public class TemplateRepository {
             """;
 
     private static final String ALL_SQL = """
-            SELECT id, owner_id, workspace_id, name, title, description, media_type, category_key,
+            SELECT id, owner_id, workspace_id, name, title, description, media_type, operation, tool_mode,
+                category_key,
                 prompt, settings_jsonb::text AS settings_json,
                 parameter_schema_jsonb::text AS parameter_schema_json, cover_asset_id,
                 tags_jsonb::text AS tags_json, metadata_jsonb::text AS metadata_json,
                 status, visibility, published_at,
-                created_at, updated_at
+                created_at, updated_at,
+                (SELECT COUNT(*) FROM generation_tasks used_tasks
+                    WHERE used_tasks.template_id = creation_templates.id) AS usage_count
             FROM creation_templates
             WHERE (CAST(:q AS varchar) IS NULL
                     OR COALESCE(title, '') ILIKE :q ESCAPE '!'
@@ -115,15 +128,19 @@ public class TemplateRepository {
             """;
 
     private static final String OWNED_SQL = """
-            SELECT id, owner_id, workspace_id, name, title, description, media_type, category_key,
+            SELECT id, owner_id, workspace_id, name, title, description, media_type, operation, tool_mode,
+                category_key,
                 prompt, settings_jsonb::text AS settings_json,
                 parameter_schema_jsonb::text AS parameter_schema_json, cover_asset_id,
                 tags_jsonb::text AS tags_json, metadata_jsonb::text AS metadata_json,
                 status, visibility, published_at,
-                created_at, updated_at
+                created_at, updated_at,
+                (SELECT COUNT(*) FROM generation_tasks used_tasks
+                    WHERE used_tasks.template_id = creation_templates.id) AS usage_count
             FROM creation_templates
             WHERE owner_id = :ownerId
                 AND workspace_id = :workspaceId
+                AND (CAST(:status AS varchar) IS NOT NULL OR status <> 'archived')
                 AND (CAST(:status AS varchar) IS NULL OR status = :status)
                 AND (CAST(:cursorTime AS timestamptz) IS NULL
                     OR (updated_at, id) < (CAST(:cursorTime AS timestamptz), CAST(:cursorId AS uuid)))
@@ -134,16 +151,18 @@ public class TemplateRepository {
 
     private static final String INSERT_SQL = """
             INSERT INTO creation_templates (
-                id, owner_id, workspace_id, name, title, description, media_type,
+                id, owner_id, workspace_id, name, title, description, media_type, operation, tool_mode,
                 category_key, prompt, settings_jsonb, parameter_schema_jsonb, cover_asset_id,
                 tags_jsonb, metadata_jsonb, status, visibility, published_at,
                 created_at, updated_at)
             VALUES (
                 :id, :ownerId, :workspaceId, :name, :title, :description, :mediaType,
+                :operation, :toolMode,
                 :categoryKey, :prompt, CAST(:settings AS jsonb), CAST(:parameterSchema AS jsonb),
                 CAST(:coverAssetId AS uuid), CAST(:tags AS jsonb), CAST(:metadata AS jsonb),
                 :status, :visibility, CAST(:publishedAt AS timestamptz), :createdAt, :updatedAt)
-            RETURNING id, owner_id, workspace_id, name, title, description, media_type, category_key,
+            RETURNING id, owner_id, workspace_id, name, title, description, media_type, operation, tool_mode,
+                category_key,
                 prompt, settings_jsonb::text AS settings_json,
                 parameter_schema_jsonb::text AS parameter_schema_json, cover_asset_id,
                 tags_jsonb::text AS tags_json, metadata_jsonb::text AS metadata_json,
@@ -156,7 +175,8 @@ public class TemplateRepository {
                SET category_key = :categoryKey,
                    updated_at = :updatedAt
              WHERE id = :id
-            RETURNING id, owner_id, workspace_id, name, title, description, media_type, category_key,
+            RETURNING id, owner_id, workspace_id, name, title, description, media_type, operation, tool_mode,
+                category_key,
                 prompt, settings_jsonb::text AS settings_json,
                 parameter_schema_jsonb::text AS parameter_schema_json, cover_asset_id,
                 tags_jsonb::text AS tags_json, metadata_jsonb::text AS metadata_json,
@@ -168,6 +188,8 @@ public class TemplateRepository {
             UPDATE creation_templates
                SET title = :title,
                    description = :description,
+                   operation = :operation,
+                   tool_mode = :toolMode,
                    category_key = :categoryKey,
                    prompt = :prompt,
                    settings_jsonb = CAST(:settings AS jsonb),
@@ -176,9 +198,11 @@ public class TemplateRepository {
                    tags_jsonb = CAST(:tags AS jsonb),
                    updated_at = :updatedAt
              WHERE id = :id
-               AND (status NOT IN (:publishedStatus, :approvedStatus, :archivedStatus)
+               AND status = :expectedStatus
+               AND (status NOT IN (:publishedStatus, :archivedStatus)
                     OR (status = :publishedStatus AND visibility = :privateVisibility))
-            RETURNING id, owner_id, workspace_id, name, title, description, media_type, category_key,
+            RETURNING id, owner_id, workspace_id, name, title, description, media_type, operation, tool_mode,
+                category_key,
                 prompt, settings_jsonb::text AS settings_json,
                 parameter_schema_jsonb::text AS parameter_schema_json, cover_asset_id,
                 tags_jsonb::text AS tags_json, metadata_jsonb::text AS metadata_json,
@@ -190,6 +214,8 @@ public class TemplateRepository {
             UPDATE creation_templates
                SET title = :title,
                    description = :description,
+                   operation = :operation,
+                   tool_mode = :toolMode,
                    category_key = :categoryKey,
                    prompt = :prompt,
                    settings_jsonb = CAST(:settings AS jsonb),
@@ -199,9 +225,11 @@ public class TemplateRepository {
              WHERE id = :id
                AND owner_id = :ownerId
                AND workspace_id = :workspaceId
-               AND (status IN (:draftStatus, :rejectedStatus)
+               AND status = :expectedStatus
+               AND (status IN (:draftStatus, :rejectedStatus, :approvedStatus)
                     OR (status = :publishedStatus AND visibility = :privateVisibility))
-            RETURNING id, owner_id, workspace_id, name, title, description, media_type, category_key,
+            RETURNING id, owner_id, workspace_id, name, title, description, media_type, operation, tool_mode,
+                category_key,
                 prompt, settings_jsonb::text AS settings_json,
                 parameter_schema_jsonb::text AS parameter_schema_json, cover_asset_id,
                 tags_jsonb::text AS tags_json, metadata_jsonb::text AS metadata_json,
@@ -250,15 +278,48 @@ public class TemplateRepository {
     }
 
     public Mono<Template> updateStatus(
-            UUID id, String status, String visibility, Instant publishedAt, Instant updatedAt) {
+            UUID id,
+            String expectedStatus,
+            String status,
+            String visibility,
+            Instant publishedAt,
+            Instant updatedAt) {
         var spec = databaseClient
                 .sql(UPDATE_STATUS_SQL)
                 .bind("id", id)
+                .bind("expectedStatus", expectedStatus)
                 .bind("status", status)
                 .bind("visibility", visibility);
         spec = bindNullable(
                 spec, "publishedAt", CreationRows.offset(publishedAt), OffsetDateTime.class);
         return spec.bind("updatedAt", CreationRows.offset(updatedAt))
+                .map((row, metadata) -> map(row))
+                .one();
+    }
+
+    // 审核通过与上架共用一条更新语句，避免并发下留下已通过未上架的中间状态。
+    public Mono<Template> approveAndPublish(UUID id, Instant publishedAt) {
+        return databaseClient
+                .sql("""
+                        UPDATE creation_templates
+                           SET status = :publishedStatus,
+                               visibility = :publicVisibility,
+                               published_at = :publishedAt,
+                               metadata_jsonb = COALESCE(metadata_jsonb, '{}'::jsonb) - 'reviewNote',
+                               updated_at = :publishedAt
+                         WHERE id = :id
+                           AND status = :submittedStatus
+                        RETURNING id, owner_id, workspace_id, name, title, description, media_type, operation,
+                            tool_mode, category_key, prompt, settings_jsonb::text AS settings_json,
+                            parameter_schema_jsonb::text AS parameter_schema_json, cover_asset_id,
+                            tags_jsonb::text AS tags_json, metadata_jsonb::text AS metadata_json,
+                            status, visibility, published_at, created_at, updated_at
+                        """)
+                .bind("id", id)
+                .bind("publishedStatus", CreationValues.CONTENT_STATUS_PUBLISHED)
+                .bind("publicVisibility", CreationValues.VISIBILITY_PUBLIC)
+                .bind("submittedStatus", CreationValues.CONTENT_STATUS_SUBMITTED)
+                .bind("publishedAt", CreationRows.offset(publishedAt))
                 .map((row, metadata) -> map(row))
                 .one();
     }
@@ -340,6 +401,8 @@ public class TemplateRepository {
                 .bind("title", template.title());
         spec = bindNullable(spec, "description", template.description(), String.class);
         spec = spec.bind("mediaType", template.mediaType());
+        spec = spec.bind("operation", template.operation());
+        spec = spec.bind("toolMode", template.toolMode());
         spec = bindNullable(spec, "categoryKey", template.categoryKey(), String.class);
         spec = bindNullable(spec, "prompt", template.prompt(), String.class)
                 .bind("settings", CreationRows.jsonObject(template.settings()))
@@ -375,6 +438,9 @@ public class TemplateRepository {
                 .bind("id", template.id())
                 .bind("title", template.title());
         spec = bindNullable(spec, "prompt", template.prompt(), String.class);
+        spec = spec.bind("operation", template.operation())
+                .bind("toolMode", template.toolMode())
+                .bind("expectedStatus", template.status());
         spec = spec.bind("settings", CreationRows.jsonObject(template.settings()))
                 .bind("parameterSchema", CreationRows.jsonObject(template.parameterSchema()));
         spec = bindNullable(spec, "coverAssetId", template.coverAssetId(), UUID.class);
@@ -382,7 +448,6 @@ public class TemplateRepository {
         spec = bindNullable(spec, "categoryKey", template.categoryKey(), String.class);
         spec = spec.bind("tags", CreationRows.jsonList(template.tags()))
                 .bind("publishedStatus", CreationValues.CONTENT_STATUS_PUBLISHED)
-                .bind("approvedStatus", CreationValues.CONTENT_STATUS_APPROVED)
                 .bind("archivedStatus", CreationValues.CONTENT_STATUS_ARCHIVED)
                 .bind("privateVisibility", CreationValues.VISIBILITY_PRIVATE);
         return spec.bind("updatedAt", CreationRows.offset(updatedAt))
@@ -399,10 +464,14 @@ public class TemplateRepository {
                 .bind("workspaceId", template.workspaceId())
                 .bind("title", template.title())
                 .bind("prompt", template.prompt())
+                .bind("operation", template.operation())
+                .bind("toolMode", template.toolMode())
+                .bind("expectedStatus", template.status())
                 .bind("settings", CreationRows.jsonObject(template.settings()))
                 .bind("tags", CreationRows.jsonList(template.tags()))
                 .bind("draftStatus", CreationValues.CONTENT_STATUS_DRAFT)
                 .bind("rejectedStatus", CreationValues.CONTENT_STATUS_REJECTED)
+                .bind("approvedStatus", CreationValues.CONTENT_STATUS_APPROVED)
                 .bind("publishedStatus", CreationValues.CONTENT_STATUS_PUBLISHED)
                 .bind("privateVisibility", CreationValues.VISIBILITY_PRIVATE);
         spec = bindNullable(spec, "description", template.description(), String.class);
@@ -428,6 +497,8 @@ public class TemplateRepository {
                 row.get("title", String.class),
                 row.get("description", String.class),
                 row.get("media_type", String.class),
+                row.get("operation", String.class),
+                row.get("tool_mode", String.class),
                 row.get("category_key", String.class),
                 row.get("prompt", String.class),
                 CreationRows.objectMap(row.get("settings_json", String.class)),
@@ -439,6 +510,9 @@ public class TemplateRepository {
                 row.get("visibility", String.class),
                 CreationRows.instant(row, "published_at"),
                 CreationRows.instant(row, "created_at"),
-                CreationRows.instant(row, "updated_at"));
+                CreationRows.instant(row, "updated_at"),
+                row.getMetadata().contains("usage_count")
+                        ? row.get("usage_count", Long.class)
+                        : 0L);
     }
 }

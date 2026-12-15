@@ -11,4 +11,18 @@ public record TemplateOwnerUpdateRequest(
         String categoryKey,
         UUID coverAssetId,
         String prompt,
-        Map<String, Object> settings) {}
+        Map<String, Object> settings,
+        String operation,
+        String toolMode) {
+
+    public TemplateOwnerUpdateRequest(
+            String title,
+            String description,
+            List<String> tags,
+            String categoryKey,
+            UUID coverAssetId,
+            String prompt,
+            Map<String, Object> settings) {
+        this(title, description, tags, categoryKey, coverAssetId, prompt, settings, null, null);
+    }
+}

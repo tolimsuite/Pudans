@@ -8,6 +8,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -40,6 +41,7 @@ import cn.tolim.pudans.core.creation.content.Works;
 import cn.tolim.pudans.core.creation.provider.GenerationModelCatalog;
 import cn.tolim.pudans.core.creation.task.GenerationTasks;
 import cn.tolim.pudans.core.rbac.BuiltinEntities;
+import cn.tolim.pudans.core.rbac.permission.UiPermissions;
 import cn.tolim.pudans.core.storage.StorageTransfer;
 import cn.tolim.pudans.infra.r2dbc.creation.AssetRepository;
 import cn.tolim.pudans.infra.r2dbc.creation.TemplateRepository;
@@ -82,11 +84,14 @@ class ContentEndpointTest {
     @Mock
     CreationAudit audits;
 
+    @Mock
+    UiPermissions uiPermissions;
+
     private WebTestClient client;
 
     @BeforeEach
     void setUp() {
-        var endpoint = new ContentEndpoint(works, templates, catalog, identity, audits);
+        var endpoint = new ContentEndpoint(works, templates, catalog, identity, audits, uiPermissions);
         client = WebTestClient.bindToRouterFunction(endpoint.endpoint()).build();
         lenient().when(audits.record(any(), any(), any(), any(), anyMap()))
                 .thenReturn(Mono.empty());
@@ -308,7 +313,7 @@ class ContentEndpointTest {
     void listsTheCurrentOwnersPublishedWorksForSubmissionCandidates() {
         var work = work(UUID.randomUUID());
         when(identity.resolve(any())).thenReturn(Mono.just(ALICE));
-        when(works.ownedPublishedFeed(ALICE, "cursor-1", 100))
+        when(works.ownedPublishedFeed(ALICE, null, "cursor-1", 100))
                 .thenReturn(Mono.just(new WorkPage(List.of(work), null, 100, null, NOW)));
 
         client.get()
@@ -324,7 +329,7 @@ class ContentEndpointTest {
                 .jsonPath("$.items[0].id")
                 .isEqualTo(work.id().toString());
 
-        verify(works).ownedPublishedFeed(ALICE, "cursor-1", 100);
+        verify(works).ownedPublishedFeed(ALICE, null, "cursor-1", 100);
     }
 
     @Test
@@ -859,7 +864,7 @@ class ContentEndpointTest {
                 mock(AssetRepository.class),
                 mock(StorageTransfer.class));
         var flowClient = WebTestClient.bindToRouterFunction(
-                        new ContentEndpoint(works, service, catalog, identity, audits).endpoint())
+                        new ContentEndpoint(works, service, catalog, identity, audits, uiPermissions).endpoint())
                 .build();
         var taskId = UUID.randomUUID();
         var assetId = UUID.randomUUID();
@@ -887,7 +892,7 @@ class ContentEndpointTest {
         when(templateRepository.findById(any()))
                 .thenAnswer(invocation -> Mono.justOrEmpty(saved.get()));
         when(templateRepository.updateStatus(
-                        any(), eq("submitted"), eq("private"), isNull(), any()))
+                        any(), eq("draft"), eq("submitted"), eq("private"), isNull(), any()))
                 .thenAnswer(invocation -> {
                     var draft = saved.get();
                     var submitted = new Template(
@@ -949,7 +954,7 @@ class ContentEndpointTest {
                 .isEqualTo("submitted");
 
         verify(templateRepository).updateStatus(
-                eq(draft.id()), eq("submitted"), eq("private"), isNull(), any());
+                eq(draft.id()), eq("draft"), eq("submitted"), eq("private"), isNull(), any());
         verify(audits).record(
                 any(),
                 eq("SUBMIT_TEMPLATE"),
@@ -975,6 +980,45 @@ class ContentEndpointTest {
                 eq("Template"),
                 eq(template.id().toString()),
                 anyMap());
+    }
+
+    @Test
+    void approvesAndPublishesATemplateOnlyWithBothReviewPermissions() {
+        var template = template(UUID.randomUUID());
+        when(identity.resolve(any())).thenReturn(Mono.just(ALICE));
+        when(uiPermissions.uiPermissionsOf("alice"))
+                .thenReturn(Mono.just(List.of("creation-content:approve", "creation-content:publish")));
+        when(templates.approveAndPublish(template.id())).thenReturn(Mono.just(template));
+
+        client.post()
+                .uri("/templates/{id}/approve-publish", template.id())
+                .exchange()
+                .expectStatus()
+                .isOk();
+
+        verify(templates).approveAndPublish(template.id());
+        verify(audits).record(
+                any(),
+                eq("APPROVE_PUBLISH_TEMPLATE"),
+                eq("Template"),
+                eq(template.id().toString()),
+                eq(Map.of()));
+    }
+
+    @Test
+    void rejectsQuickReviewWhenThePublisherPermissionIsMissing() {
+        var templateId = UUID.randomUUID();
+        when(identity.resolve(any())).thenReturn(Mono.just(ALICE));
+        when(uiPermissions.uiPermissionsOf("alice"))
+                .thenReturn(Mono.just(List.of("creation-content:approve")));
+
+        client.post()
+                .uri("/templates/{id}/approve-publish", templateId)
+                .exchange()
+                .expectStatus()
+                .isForbidden();
+
+        verify(templates, never()).approveAndPublish(any());
     }
 
     @Test

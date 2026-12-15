@@ -16,7 +16,6 @@ import {
     type TemplateCreateInput,
     type TemplateUpdateInput,
     createTemplate,
-    listAssets,
     updateTemplate,
 } from "../../composables/_dans";
 import { useExploreCategoryOptions } from "../composables/_explore-categories";
@@ -40,6 +39,7 @@ type TemplateEditForm = {
     coverAssetId?: string;
     description?: string;
     mediaType?: TemplateMediaType;
+    operation?: string;
     parameterSchema?: string;
     prompt?: string;
     settings?: string;
@@ -52,6 +52,21 @@ const MEDIA_TYPE_OPTIONS = [
     { label: "视频", value: "video" },
 ] as const;
 
+const TEMPLATE_OPERATION_OPTIONS: Record<TemplateMediaType, { label: string; value: string }[]> = {
+    image: [
+        { label: "文生图", value: "text" },
+        { label: "图片编辑", value: "edit" },
+    ],
+    video: [
+        { label: "文生视频", value: "text" },
+        { label: "参考生成", value: "reference" },
+        { label: "首尾帧", value: "frame" },
+        { label: "视频编辑", value: "edit" },
+        { label: "运镜", value: "motion" },
+        { label: "视频延长", value: "continue" },
+    ],
+};
+
 // 创建与编辑共用表单，媒体类型创建后不可修改。
 export function TemplateEditDialog({ onClose, onSaved, template }: TemplateEditDialogProps) {
     const prompt = useMessagePrompt();
@@ -63,13 +78,11 @@ export function TemplateEditDialog({ onClose, onSaved, template }: TemplateEditD
     const coverAssetsQuery = useQuery<{ items: TemplateCoverAsset[] }>({
         enabled: mediaType === "image" || mediaType === "video",
         queryFn: async () => {
-            const page = editing
-                ? await listAssets(100, mediaType)
-                : await listWorkspaceAssets({ kind: mediaType ?? "image", limit: 100 });
+            const page = await listWorkspaceAssets({ kind: mediaType ?? "image", limit: 100 });
 
             return { items: page.items ?? [] };
         },
-        queryKey: ["dans", "creation", "template-cover-assets", editing ? "all" : "mine", mediaType ?? "image"],
+        queryKey: ["dans", "creation", "template-cover-assets", "mine", mediaType ?? "image"],
     });
     const coverOptions = useMemo(() => {
         const options = (coverAssetsQuery.data?.items ?? []).flatMap((asset) =>
@@ -127,11 +140,13 @@ export function TemplateEditDialog({ onClose, onSaved, template }: TemplateEditD
                     coverAssetId,
                     description: values.description?.trim() || undefined,
                     mediaType: selectedMediaType,
+                    operation: values.operation || "text",
                     parameterSchema: parseJsonObject(values.parameterSchema, "参数 Schema"),
                     prompt: promptValue,
                     settings: parseJsonObject(values.settings, "生成参数"),
                     tags: normalizedTags(values.tags),
                     title,
+                    toolMode: selectedMediaType === "image" ? "default" : values.operation || "text",
                 };
 
                 await createTemplate(input);
@@ -147,11 +162,13 @@ export function TemplateEditDialog({ onClose, onSaved, template }: TemplateEditD
                     categoryKey: values.categoryKey || undefined,
                     coverAssetId: values.coverAssetId || undefined,
                     description: values.description?.trim() || undefined,
+                    operation: values.operation,
                     parameterSchema: parseJsonObject(values.parameterSchema, "参数 Schema"),
                     prompt: promptValue,
                     settings: parseJsonObject(values.settings, "生成参数"),
                     tags: normalizedTags(values.tags),
                     title,
+                    toolMode: template.mediaType === "image" ? "default" : values.operation,
                 };
 
                 await updateTemplate(template.id, input);
@@ -199,6 +216,7 @@ export function TemplateEditDialog({ onClose, onSaved, template }: TemplateEditD
                               coverAssetId: template?.coverAssetId,
                               description: template?.description ?? "",
                               mediaType: template?.mediaType,
+                              operation: template?.operation ?? "text",
                               parameterSchema: JSON.stringify(template?.parameterSchema ?? {}, null, 2),
                               prompt: template?.prompt ?? "",
                               settings: JSON.stringify(template?.settings ?? {}, null, 2),
@@ -210,6 +228,7 @@ export function TemplateEditDialog({ onClose, onSaved, template }: TemplateEditD
                               coverAssetId: undefined,
                               description: "",
                               mediaType: "image",
+                              operation: "text",
                               parameterSchema: "",
                               prompt: "",
                               settings: "",
@@ -257,6 +276,19 @@ export function TemplateEditDialog({ onClose, onSaved, template }: TemplateEditD
                 ) : null}
 
                 <Form.FormItem
+                    label="适用模式"
+                    name="operation"
+                    rules={[{ message: "请选择模板适用模式。", required: true }]}
+                >
+                    <Select
+                        options={
+                            mediaType === "image" || mediaType === "video" ? TEMPLATE_OPERATION_OPTIONS[mediaType] : []
+                        }
+                        placeholder="请选择适用模式"
+                    />
+                </Form.FormItem>
+
+                <Form.FormItem
                     label="模板 Prompt"
                     name="prompt"
                     rules={[{ message: "请输入模板 Prompt。", required: true, whitespace: true }]}
@@ -265,9 +297,7 @@ export function TemplateEditDialog({ onClose, onSaved, template }: TemplateEditD
                 </Form.FormItem>
 
                 <Form.FormItem
-                    help={
-                        editing ? "只展示全站对应媒体类型的前 100 个资产。" : "只展示本人对应媒体类型的前 100 个资产。"
-                    }
+                    help="只展示当前账号对应媒体类型的前 100 个资产。"
                     label="封面资产"
                     name="coverAssetId"
                     rules={editing ? [] : [{ message: "请选择封面资产。", required: true }]}
@@ -295,11 +325,7 @@ export function TemplateEditDialog({ onClose, onSaved, template }: TemplateEditD
                 {!coverAssetsQuery.isPending && !coverAssetsQuery.isError && coverOptions.length === 0 ? (
                     <Alert
                         className="mb-4"
-                        message={
-                            editing
-                                ? "当前媒体类型还没有可用的全站资产。"
-                                : "当前媒体类型还没有可用的本人资产，请先在资产库上传并登记。"
-                        }
+                        message={"当前媒体类型还没有可用的本人资产，请先在资产库上传并登记。"}
                         theme="warning"
                     />
                 ) : null}

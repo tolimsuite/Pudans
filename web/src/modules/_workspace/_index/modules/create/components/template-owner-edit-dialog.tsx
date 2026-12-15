@@ -91,10 +91,12 @@ export function TemplateOwnerEditDialog({ onClose, onSaved, template }: Template
                 categoryKey: values.categoryKey?.trim() ?? "",
                 coverAssetId: values.coverAssetId || undefined,
                 description: values.description?.trim() ?? "",
+                operation: template.operation,
                 prompt: promptText,
                 settings,
                 tags: normalizedTags(values.tags),
                 title,
+                toolMode: template.toolMode,
             });
             prompt.success({ content: "模板已更新。" });
             onSaved();

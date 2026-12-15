@@ -14,6 +14,7 @@ import { useMessagePrompt } from "@/hooks/ui/use-message-prompt";
 import { useEffectiveUserRole } from "@/hooks/utils/use-effective-user-role";
 import { consoleErrorMessage } from "@/modules/_workspace/_console/composables/_errors";
 import { ExploreCategoryField } from "@/modules/_workspace/_console/modules/dans/creation-content/components/explore-category-field";
+import { TEMPLATE_RESULT_DISCLAIMER } from "@/modules/_workspace/_index/components/floating-chat-composer/composer-template";
 import { useWorkspaceAssetUrl } from "@/modules/_workspace/_index/modules/assets/composables/_asset-url";
 import { exploreKindLabel } from "@/modules/_workspace/_index/modules/explore/composables/_explore";
 
@@ -249,6 +250,7 @@ export function TemplatePublishDialog({ onClose, source }: TemplatePublishDialog
                     </div>
                 </section>
                 <div className={styles.visibilityDialog}>
+                    <p className={styles.templateResultDisclaimer}>{TEMPLATE_RESULT_DISCLAIMER}</p>
                     <Alert message={visibilityMessage} theme={isPublic ? "warning" : "info"} />
                     <Form.FormItem
                         label="发布范围"

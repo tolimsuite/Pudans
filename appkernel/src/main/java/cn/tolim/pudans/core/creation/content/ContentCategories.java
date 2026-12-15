@@ -84,21 +84,9 @@ public class ContentCategories {
         });
     }
 
-    // 删除只停用分类，保留既有作品和模板的分类引用。
+    // 删除只停用分类，不物理删除，引用与最后可用项保护由目录服务统一执行。
     public Mono<CatalogEntry> disable(UUID id) {
-        return requireExplore(id).flatMap(existing -> entries.update(
-                existing.id(),
-                new CatalogEntryUpdateRequest(
-                        CATALOG_KIND,
-                        existing.entryKey(),
-                        null,
-                        null,
-                        null,
-                        null,
-                        false,
-                        null,
-                        null,
-                        null)));
+        return requireExplore(id).flatMap(existing -> entries.disable(existing));
     }
 
     // 作品提交前校验分类键是否仍然有效
